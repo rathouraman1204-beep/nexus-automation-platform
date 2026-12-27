@@ -24,15 +24,23 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _wait(url: str) -> None:
-    for _ in range(50):
+def _wait(url: str, process: subprocess.Popen | None = None) -> None:
+    for _ in range(80):
+        if process is not None and process.poll() is not None:
+            output = process.stdout.read().decode(errors="replace") if process.stdout else ""
+            raise RuntimeError(f"Server exited before becoming healthy: {output[-2000:]}")
         try:
-            response = httpx.get(url, timeout=0.5)
+            response = httpx.get(url, timeout=2)
             if response.status_code < 500:
                 return
         except Exception:
-            time.sleep(0.1)
-    raise RuntimeError(f"Server did not start: {url}")
+            pass
+        time.sleep(0.25)
+    output = ""
+    if process is not None and process.stdout:
+        process.terminate()
+        output = process.stdout.read().decode(errors="replace")
+    raise RuntimeError(f"Server did not start: {url}\n{output[-2000:]}")
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +70,7 @@ def live_api(tmp_path_factory):
         stderr=subprocess.STDOUT,
     )
     try:
-        _wait(f"http://127.0.0.1:{port}/api/health")
+        _wait(f"http://127.0.0.1:{port}/api/health", process)
         yield f"http://127.0.0.1:{port}"
     finally:
         process.terminate()

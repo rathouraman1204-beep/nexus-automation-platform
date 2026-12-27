@@ -57,9 +57,14 @@ class SandboxError(RuntimeError):
     pass
 
 
+_RUNTIME_CACHE: dict[str, str | None] = {}
+
+
 def _runtime() -> str | None:
     settings = get_settings()
     preferred = (settings.nexus_code_runtime or "auto").lower()
+    if preferred in _RUNTIME_CACHE:
+        return _RUNTIME_CACHE[preferred]
     candidates = []
     if preferred in {"auto", "podman"}:
         candidates.append("podman")
@@ -69,9 +74,14 @@ def _runtime() -> str | None:
         path = shutil.which(name)
         if not path:
             continue
-        probe = subprocess.run([path, "info"], capture_output=True, check=False)
+        try:
+            probe = subprocess.run([path, "info"], capture_output=True, check=False, timeout=8)
+        except subprocess.TimeoutExpired:
+            continue
         if probe.returncode == 0:
+            _RUNTIME_CACHE[preferred] = path
             return path
+    _RUNTIME_CACHE[preferred] = None
     return None
 
 
