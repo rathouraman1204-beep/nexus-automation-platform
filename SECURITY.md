@@ -5,7 +5,10 @@ Security is a release requirement. This document describes the controls implemen
 ## Authentication
 
 - Passwords are hashed with Argon2id. Plaintext passwords are never stored or logged.
-- Sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`.
+- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`.
+- When Supabase is configured, the API also accepts Supabase access tokens after verifying the JWKS signature, issuer, audience, expiry, and subject.
+- Authorization uses the verified subject and workspace membership. User-editable metadata is ignored.
+- Unverified Supabase accounts cannot load workspace APIs.
 - Tokens are sent as `Authorization: Bearer` and are not written to application logs.
 - Inactive users cannot authenticate.
 

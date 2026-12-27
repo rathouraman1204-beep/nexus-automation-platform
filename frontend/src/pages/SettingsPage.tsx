@@ -1,25 +1,33 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState } from "../components/Status";
 
 export function SettingsPage({ theme, onTheme }: { theme: string; onTheme: (theme: string) => void }) {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [workspace, setWorkspace] = useState<{ name: string; settings: Record<string, unknown> } | null>(null);
   const [members, setMembers] = useState<{ email: string; role: string; displayName: string }[]>([]);
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [health, setHealth] = useState<Record<string, unknown> | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [profileNotice, setProfileNotice] = useState("");
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId) {
+      setError("No workspace is loaded yet. If you just signed in, the API may be unavailable from this preview.");
+      return;
+    }
     Promise.all([
       api<{ name: string; settings: Record<string, unknown> }>(`/api/workspaces/${workspaceId}`),
       api<{ email: string; role: string; displayName: string }[]>(`/api/workspaces/${workspaceId}/members`),
       api<Record<string, unknown>>("/api/health"),
-    ]).then(([ws, mem, sys]) => {
+      api<{ user: { displayName: string } }>("/api/auth/me"),
+    ]).then(([ws, mem, sys, me]) => {
       setWorkspace(ws);
       setMembers(mem);
       setHealth(sys);
+      setProfileName(me.user.displayName);
     }).catch((err: Error) => setError(err.message));
   }, [workspaceId]);
 
@@ -36,6 +44,11 @@ export function SettingsPage({ theme, onTheme }: { theme: string; onTheme: (them
     setMembers(await api(`/api/workspaces/${workspaceId}/members`));
   }
 
+  async function saveProfile() {
+    await api("/api/auth/profile", { method: "PATCH", body: JSON.stringify({ display_name: profileName }) });
+    setProfileNotice("Profile saved");
+  }
+
   if (error) return <ErrorState message={error} />;
   if (!workspace) return <LoadingState label="Loading settings" />;
 
@@ -43,6 +56,9 @@ export function SettingsPage({ theme, onTheme }: { theme: string; onTheme: (them
     <div className="grid two">
       <form className="card" onSubmit={save}>
         <h1>Settings</h1>
+        <label className="field">Display name<input value={profileName} onChange={(e) => setProfileName(e.target.value)} /></label>
+        <button className="btn" type="button" onClick={() => saveProfile()}>Save profile</button>
+        {profileNotice && <p className="badge ok">{profileNotice}</p>}
         <label className="field">Workspace name<input value={workspace.name} onChange={(e) => setWorkspace({ ...workspace, name: e.target.value })} /></label>
         <label className="field">Appearance
           <select value={theme} onChange={(e) => onTheme(e.target.value)}>

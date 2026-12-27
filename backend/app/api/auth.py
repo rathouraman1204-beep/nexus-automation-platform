@@ -33,7 +33,17 @@ def _slug(name: str) -> str:
 
 
 def serialize_user(user: User) -> dict:
-    return {"id": str(user.id), "email": user.email, "displayName": user.display_name}
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "displayName": user.display_name,
+        "emailVerified": bool(user.email_verified),
+        "supabaseUserId": str(user.supabase_user_id) if user.supabase_user_id else None,
+    }
+
+
+class ProfileBody(BaseModel):
+    display_name: str = Field(min_length=1, max_length=200)
 
 
 @router.post("/register")
@@ -81,3 +91,12 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         if workspace:
             workspaces.append({"id": str(workspace.id), "name": workspace.name, "slug": workspace.slug, "role": membership.role})
     return {"user": serialize_user(user), "workspaces": workspaces}
+
+
+@router.patch("/profile")
+def update_profile(body: ProfileBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user.display_name = body.display_name
+    write_audit(db, action="auth.profile_update", resource_type="user", resource_id=str(user.id), actor_user_id=user.id)
+    db.commit()
+    db.refresh(user)
+    return {"user": serialize_user(user)}

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type AgentDetail = {
@@ -19,7 +20,7 @@ type AgentDetail = {
 
 export function AgentDetailPage() {
   const { agentId } = useParams();
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [agent, setAgent] = useState<AgentDetail | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");

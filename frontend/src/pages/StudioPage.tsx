@@ -13,7 +13,8 @@ import {
   type Node,
 } from "@xyflow/react";
 import Editor from "@monaco-editor/react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState } from "../components/Status";
 import { NexusNode } from "../studio/NexusNode";
 import { useStudio } from "../studio/store";
@@ -47,7 +48,7 @@ function toFlow(definition: WorkflowDefinition, catalog: NodeCatalogItem[]): { n
 
 export function StudioPage() {
   const { workflowId } = useParams();
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
   const { definition, setDefinition, selectedIds, select, undo, redo, copy, paste } = useStudio();
   const [catalog, setCatalog] = useState<NodeCatalogItem[]>([]);

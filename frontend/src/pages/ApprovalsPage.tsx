@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Approval = { id: string; action: string; status: string; payload: unknown; createdAt: string };
 
 export function ApprovalsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [items, setItems] = useState<Approval[] | null>(null);
   const [error, setError] = useState("");
 

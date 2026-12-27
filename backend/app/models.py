@@ -27,6 +27,8 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    supabase_user_id: Mapped[Optional[UUID]] = mapped_column(Uuid, unique=True, nullable=True, index=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class Workspace(Base, TimestampMixin):

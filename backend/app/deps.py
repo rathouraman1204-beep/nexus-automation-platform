@@ -5,9 +5,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_db
 from app.models import User, Workspace, WorkspaceMembership
 from app.security import decode_access_token
+from app.supabase_jwt import (
+    SupabaseAuthError,
+    authenticate_supabase_token,
+    is_supabase_token,
+    supabase_configured,
+)
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -20,8 +27,21 @@ def get_current_user(
 ) -> User:
     if creds is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    token = creds.credentials
+    if is_supabase_token(token):
+        if not supabase_configured():
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+        try:
+            return authenticate_supabase_token(db, token)
+        except SupabaseAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except InvalidTokenError:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    settings = get_settings()
+    if not settings.nexus_allow_local_auth:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     try:
-        payload = decode_access_token(creds.credentials)
+        payload = decode_access_token(token)
         user_id = UUID(payload["sub"])
     except (InvalidTokenError, KeyError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")

@@ -101,6 +101,8 @@ Open `http://localhost:5173`. The Vite dev server proxies `/api` and `/hooks` to
 
 6. Register the first account. The first user receives a personal workspace.
 
+For the hosted preview, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` on the frontend. See [DEPLOYMENT.md](DEPLOYMENT.md). Do not commit `.env` or `.env.local`.
+
 ## Docker Compose
 
 ```bash

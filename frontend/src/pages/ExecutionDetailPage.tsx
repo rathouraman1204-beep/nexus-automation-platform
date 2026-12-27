@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Detail = {
@@ -15,7 +16,7 @@ type Detail = {
 
 export function ExecutionDetailPage() {
   const { executionId } = useParams();
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [data, setData] = useState<Detail | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);

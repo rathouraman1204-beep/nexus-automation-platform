@@ -27,6 +27,10 @@ def health(db: Session = Depends(get_db)):
         "mockIntegrations": settings.nexus_allow_mock_integrations,
         "sandbox": isolation_capabilities(),
         "userCodeRequiresContainer": True,
+        "auth": {
+            "local": settings.nexus_allow_local_auth,
+            "supabase": bool(settings.supabase_url.strip()),
+        },
     }
 
 

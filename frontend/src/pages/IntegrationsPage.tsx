@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Integration = {
@@ -16,7 +17,7 @@ type Integration = {
 };
 
 export function IntegrationsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [items, setItems] = useState<Integration[] | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");

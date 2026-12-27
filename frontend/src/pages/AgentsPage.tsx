@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Agent = { id: string; name: string; status: string; model: string; provider: string; description: string };
 
 export function AgentsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [items, setItems] = useState<Agent[] | null>(null);
   const [error, setError] = useState("");
   const [name, setName] = useState("Research assistant");

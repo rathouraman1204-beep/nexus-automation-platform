@@ -42,10 +42,14 @@ workspaces 1---* agent_teams
 | --- | --- | --- |
 | id | uuid pk | |
 | email | citext unique | Login identifier |
-| password_hash | text | Argon2id |
+| password_hash | text | Argon2id. Supabase-provisioned users receive an unusable random hash. |
 | display_name | text | |
 | is_active | boolean | |
+| supabase_user_id | uuid unique | Mapped from the verified Supabase `sub` claim |
+| email_verified | boolean | Local accounts default to verified; Supabase accounts require confirmation |
 | created_at / updated_at | timestamptz | |
+
+The hosted Supabase project also has a matching public schema with RLS. See `supabase/migrations/20261227181000_nexus_schema_rls.sql`. Profiles use `auth.users.id`. Membership checks use `auth.uid()`, never user metadata.
 
 ### workspaces
 

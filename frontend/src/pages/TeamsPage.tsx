@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 const ROLES = ["supervisor", "research", "analysis", "execution", "verification"];
 
 export function TeamsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
   const [teams, setTeams] = useState<{ id: string; name: string; members: Record<string, string>; status: string }[] | null>(null);
   const [members, setMembers] = useState<Record<string, string>>({});

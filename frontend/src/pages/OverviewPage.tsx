@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Overview = {
@@ -14,10 +15,14 @@ type Overview = {
 export function OverviewPage() {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId) {
+      setError("No workspace is loaded yet. If you just signed in, the API may be unavailable from this preview.");
+      return;
+    }
+    setError("");
     api<Overview>(`/api/workspaces/${workspaceId}/overview`)
       .then(setData)
       .catch((err: Error) => setError(err.message));

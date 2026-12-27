@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     nexus_mock_integration_url: str = "http://127.0.0.1:8099"
     nexus_inline_worker: bool = True
     access_token_minutes: int = 60 * 12
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+    supabase_jwks_url: str = ""
+    supabase_jwt_issuer: str = ""
+    supabase_jwt_audience: str = "authenticated"
+    nexus_allow_local_auth: bool = True
     max_payload_bytes: int = 1_000_000
     default_execution_timeout: int = 300
     code_timeout_seconds: int = 5

@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Activity, Bot, Boxes, Cable, KeyRound, LayoutDashboard, Settings, ShieldCheck, Workflow } from "lucide-react";
-import { api, clearSession, getToken } from "./api";
+import { api } from "./api";
+import { isSignedIn, useAuth } from "./auth/AuthProvider";
 import { AgentDetailPage } from "./pages/AgentDetailPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
@@ -15,6 +16,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { StudioPage } from "./pages/StudioPage";
 import { TeamsPage } from "./pages/TeamsPage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
+import { LoadingState } from "./components/Status";
 
 const links = [
   ["/", "Workspace", LayoutDashboard],
@@ -29,12 +31,17 @@ const links = [
 ] as const;
 
 function Guard({ children }: { children: ReactNode }) {
-  if (!getToken()) return <Navigate to="/login" replace />;
+  const auth = useAuth();
+  if (!auth.ready) return <LoadingState label="Restoring session" />;
+  if (!isSignedIn(auth)) return <Navigate to="/login" replace />;
+  if (!auth.emailVerified) return <Navigate to="/verify-email" replace />;
+  if (!auth.workspaceSettled) return <LoadingState label="Loading workspace" />;
   return children;
 }
 
 export default function App() {
   const location = useLocation();
+  const auth = useAuth();
   const [theme, setTheme] = useState(localStorage.getItem("nexus.theme") || "dark");
   const [user, setUser] = useState("");
 
@@ -44,14 +51,17 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (!getToken()) return;
-    api<{ user: { displayName: string } }>("/api/auth/me").then((data) => setUser(data.user.displayName)).catch(() => clearSession());
-  }, [location.pathname]);
+    if (!isSignedIn(auth) || !auth.emailVerified) return;
+    api<{ user: { displayName: string } }>("/api/auth/me").then((data) => setUser(data.user.displayName)).catch(() => undefined);
+  }, [location.pathname, auth.ready, auth.session, auth.localToken, auth.emailVerified]);
 
   return (
     <Routes>
       <Route path="/login" element={<AuthPage mode="login" />} />
       <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
+      <Route path="/reset-password" element={<AuthPage mode="reset" />} />
+      <Route path="/verify-email" element={<AuthPage mode="verify" />} />
       <Route
         path="/*"
         element={
@@ -78,12 +88,17 @@ export default function App() {
                   {links.map(([href, label]) => <Link key={href} className="btn" to={href}>{label}</Link>)}
                 </div>
                 <header className="topbar">
-                  <div className="muted">{user || "Signed in"}</div>
+                  <div className="muted">{user || auth.displayName || "Signed in"}</div>
                   <div className="row">
                     <button className="btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "Light" : "Dark"}</button>
-                    <button className="btn" onClick={() => { clearSession(); window.location.href = "/login"; }}>Sign out</button>
+                    <button className="btn" onClick={() => { auth.signOut().then(() => { window.location.href = "/login"; }); }}>Sign out</button>
                   </div>
                 </header>
+                {auth.backendReachable === false && (
+                  <div className="content">
+                    <p className="badge warn">The NEXUS API is not reachable from this preview. Sign-in can still use Supabase, but workflows, executions, connectors, and credentials need a deployed backend.</p>
+                  </div>
+                )}
                 <div className={location.pathname.startsWith("/workflows/") ? "" : "content"}>
                   <Routes>
                     <Route path="/" element={<OverviewPage />} />
