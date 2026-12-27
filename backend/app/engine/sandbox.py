@@ -58,6 +58,28 @@ class SandboxError(RuntimeError):
 
 
 _RUNTIME_CACHE: dict[str, str | None] = {}
+_APPARMOR_CACHE: dict[str, str] = {}
+
+
+def _run(command: list[str], timeout: int = 8) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(command, capture_output=True, check=False, timeout=timeout)
+
+
+def _is_rootless(runtime: str) -> bool:
+    name = os.path.basename(runtime)
+    try:
+        if name == "podman":
+            probe = _run([runtime, "info", "--format", "{{.Host.Security.Rootless}}"])
+            return probe.returncode == 0 and probe.stdout.decode().strip().lower() == "true"
+        if name == "docker":
+            probe = _run([runtime, "info", "--format", "{{json .SecurityOptions}}"])
+            if probe.returncode != 0:
+                return False
+            options = probe.stdout.decode().lower()
+            return "rootless" in options
+    except subprocess.TimeoutExpired:
+        return False
+    return False
 
 
 def _runtime() -> str | None:
@@ -75,30 +97,67 @@ def _runtime() -> str | None:
         if not path:
             continue
         try:
-            probe = subprocess.run([path, "info"], capture_output=True, check=False, timeout=8)
+            probe = _run([path, "info"])
         except subprocess.TimeoutExpired:
             continue
-        if probe.returncode == 0:
+        if probe.returncode == 0 and _is_rootless(path):
             _RUNTIME_CACHE[preferred] = path
             return path
     _RUNTIME_CACHE[preferred] = None
     return None
 
 
+def _apparmor_status(runtime: str | None) -> str:
+    if not runtime:
+        return "not verified; no rootless runtime"
+    if runtime in _APPARMOR_CACHE:
+        return _APPARMOR_CACHE[runtime]
+    settings = get_settings()
+    try:
+        probe = _run(
+            [
+                runtime,
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--security-opt",
+                "no-new-privileges",
+                settings.nexus_code_image,
+                "cat",
+                "/proc/self/attr/current",
+            ],
+            timeout=20,
+        )
+        value = (probe.stdout or b"").decode().strip() or "unavailable"
+    except Exception:
+        value = "unavailable"
+    if value in {"", "unavailable", "kernel"} or value.startswith("unconfined"):
+        status = f"not enforced; container reported {value or 'unavailable'}"
+    else:
+        status = f"profile reported: {value}"
+    _APPARMOR_CACHE[runtime] = status
+    return status
+
+
 def isolation_capabilities() -> dict[str, Any]:
     runtime = _runtime()
+    rootless = bool(runtime)
     return {
         "containerRuntime": os.path.basename(runtime) if runtime else None,
-        "networkDisabled": bool(runtime),
-        "readOnlyFilesystem": bool(runtime),
-        "seccomp": bool(runtime),
-        "apparmor": "not asserted; depends on the host profile",
+        "rootless": rootless,
+        "networkDisabled": rootless,
+        "readOnlyFilesystem": rootless,
+        "seccomp": rootless,
+        "apparmor": _apparmor_status(runtime),
         "subprocessFallback": False,
         "boundary": (
-            "User code runs only in a rootless container with no network, a read-only root filesystem, "
-            "dropped capabilities, no-new-privileges, and CPU, memory, and process limits. "
+            "User code runs only after the runtime is verified rootless. "
+            "The container has no network, a read-only root filesystem, dropped capabilities, "
+            "no-new-privileges, and CPU, memory, and process limits. "
+            "A rootful Docker or Podman daemon is rejected. "
             "The previous restricted Python subprocess is not used and is not a secure sandbox. "
-            "If no container runtime is available, code nodes fail closed."
+            "Container isolation is not VM or gVisor isolation."
         ),
     }
 
@@ -110,7 +169,7 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
         raise SandboxError("Code exceeds the 20KB limit")
     runtime = _runtime()
     if runtime is None:
-        raise SandboxError("User code execution requires a container runtime; the restricted Python subprocess is disabled")
+        raise SandboxError("User code execution requires a verified rootless container runtime")
     image = settings.nexus_code_image
     with tempfile.TemporaryDirectory(prefix="nexus-code-") as tmp:
         os.chmod(tmp, 0o755)

@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import get_settings
 from app.db import utcnow
@@ -37,7 +38,13 @@ def _extract_items(payload: Any, items_path: str) -> list[dict[str, Any]]:
 
 
 def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
-    locked = db.query(PollJob).filter(PollJob.id == job.id).with_for_update().one()
+    locked = (
+        db.query(PollJob)
+        .filter(PollJob.id == job.id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
     job = locked
     settings = get_settings()
     assert_safe_url(job.url, allow_mock=settings.nexus_allow_mock_integrations)
@@ -49,14 +56,17 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
     except Exception:
         payload = {"text": response.text[:4000]}
     items = _extract_items(payload, job.items_path)
-    seen = set((job.cursor or {}).get("seen") or [])
+    seen_list = [str(item) for item in ((job.cursor or {}).get("seen") or [])]
+    seen = set(seen_list)
     fresh = []
     for item in items:
         item_id = str(item.get(job.id_field, item))
         if item_id not in seen:
             fresh.append(item)
             seen.add(item_id)
-    job.cursor = {"seen": list(seen)[-500:]}
+            seen_list.append(item_id)
+    job.cursor = {"seen": seen_list[-500:]}
+    flag_modified(job, "cursor")
     job.last_poll_at = utcnow()
     job.last_error = None
     job.next_poll_at = utcnow() + timedelta(seconds=max(5, job.interval_seconds))

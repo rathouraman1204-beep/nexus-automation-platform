@@ -125,7 +125,9 @@ def publish(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_curr
     payload = serialize_workflow(db, workflow)
     if db.info.get("webhook_secret"):
         payload["webhookSecret"] = db.info.pop("webhook_secret")
-        payload["webhookSecretNotice"] = "Store this secret now. NEXUS keeps only a hash."
+        payload["webhookSecretNotice"] = (
+            "Store this secret now. NEXUS keeps a keyed hash and an encrypted copy used only to verify HMAC signatures."
+        )
     return payload
 
 

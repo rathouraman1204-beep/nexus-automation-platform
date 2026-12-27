@@ -36,7 +36,7 @@ Security is a release requirement. This document describes the controls implemen
 ## Webhooks
 
 - Production webhook URLs contain an unguessable path token.
-- When a secret is configured, NEXUS verifies an HMAC signature header before enqueueing.
+- Publish generates a webhook secret, returns it once, and stores a keyed hash plus a Fernet-encrypted copy. The encrypted copy is used only to verify HMAC-SHA256 against the raw request body. The plaintext secret is not stored, logged, or returned again.
 - Unsigned development hooks are rejected in production unless the registration explicitly uses a shared secret.
 - Webhook payloads are size-limited.
 
@@ -57,9 +57,9 @@ The local mock integration server used by tests is reachable only when `NEXUS_AL
 
 The earlier restricted Python subprocess is not a secure boundary against hostile Python code. NEXUS no longer uses that subprocess for user code.
 
-User code runs only when a container runtime is available:
+User code runs only when the container runtime is verified rootless. A reachable Docker or Podman daemon is not enough. If rootless mode cannot be established, code nodes fail closed.
 
-- Rootless Podman or Docker
+- Rootless Podman or Docker, verified at runtime
 - No network (`--network none`)
 - Read-only root filesystem
 - Read-only bind of the runner directory
@@ -73,9 +73,9 @@ User code runs only when a container runtime is available:
 
 `GET /api/health` reports the active isolation capabilities. If no container runtime is available, code nodes fail closed. They do not fall back to the host Python process.
 
-AppArmor depends on the host. This development environment applied the runtime seccomp filter, but it did not expose a named AppArmor profile. That limitation is documented rather than claimed as completed hardening.
+AppArmor is reported from the running container. If the container reports `kernel`, `unconfined`, or no profile, NEXUS records AppArmor as not enforced. It does not claim AppArmor protection in that case.
 
-This is stronger isolation than a restricted interpreter. It is still not a dedicated VM or gVisor sandbox.
+This is stronger isolation than a restricted interpreter. It is still not a dedicated VM or gVisor sandbox. A container shares the host kernel.
 
 ## Input validation and rate limiting
 

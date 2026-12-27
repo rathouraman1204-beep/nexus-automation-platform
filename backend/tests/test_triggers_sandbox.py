@@ -103,5 +103,7 @@ def test_sandbox_blocks_network_and_file_escape():
     caps = isolation_capabilities()
     assert caps["subprocessFallback"] is False
     assert caps["containerRuntime"] in {"podman", "docker"}
+    assert caps["rootless"] is True
     assert caps["networkDisabled"] is True
+    assert "not enforced" in caps["apparmor"] or caps["apparmor"].startswith("profile reported:")
 

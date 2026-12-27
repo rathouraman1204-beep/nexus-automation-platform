@@ -28,12 +28,15 @@ def recover_unfinished_executions() -> int:
             .filter(WorkflowExecution.status.in_(["queued", "running"]))
             .all()
         )
+        pending: list[str] = []
         for execution in rows:
             if execution.status == "running":
                 execution.status = "queued"
-            enqueue({"type": "workflow", "execution_id": str(execution.id)})
+            pending.append(str(execution.id))
             recovered += 1
         db.commit()
+        for execution_id in pending:
+            enqueue({"type": "workflow", "execution_id": execution_id})
     finally:
         db.close()
     return recovered

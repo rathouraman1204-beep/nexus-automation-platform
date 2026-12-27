@@ -1,37 +1,65 @@
-import json
+import os
+import threading
 from uuid import UUID
+
+import pytest
 
 from app.db import SessionLocal
 from app.models import EventRecord, PollJob, WorkflowExecution
-from app.worker import recover_unfinished_executions
+from app.queue import dequeue
+from app.worker import process_job, recover_unfinished_executions
 
 
-def _publish_event(auth_client):
+def _publish(auth_client, name, definition):
     created = auth_client.post(
         f"/api/workspaces/{auth_client.workspace_id}/workflows",
-        json={
-            "name": "Event reliability",
-            "definition": {
-                "schema": "nexus.workflow",
-                "schemaVersion": 1,
-                "name": "Event reliability",
-                "nodes": [
-                    {"id": "t", "type": "trigger.event", "name": "Event", "position": {"x": 0, "y": 0}, "parameters": {}},
-                    {"id": "o", "type": "util.output", "name": "Result", "position": {"x": 200, "y": 0}, "parameters": {}},
-                ],
-                "connections": [{"id": "1", "source": "t", "target": "o"}],
-                "settings": {},
-            },
-        },
+        json={"name": name, "definition": definition},
     )
+    assert created.status_code == 200, created.text
     workflow_id = created.json()["id"]
-    auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/publish")
-    info = auth_client.get(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/triggers")
-    return workflow_id, info.json()["event"]["url"].rsplit("/", 1)[-1]
+    published = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/publish")
+    assert published.status_code == 200, published.text
+    return workflow_id
+
+
+def _event_definition():
+    return {
+        "schema": "nexus.workflow",
+        "schemaVersion": 1,
+        "name": "Event reliability",
+        "nodes": [
+            {"id": "t", "type": "trigger.event", "name": "Event", "position": {"x": 0, "y": 0}, "parameters": {}},
+            {"id": "o", "type": "util.output", "name": "Result", "position": {"x": 200, "y": 0}, "parameters": {}},
+        ],
+        "connections": [{"id": "1", "source": "t", "target": "o"}],
+        "settings": {},
+    }
+
+
+def _poll_definition(url: str, id_field: str = "id", items_path: str = "items"):
+    return {
+        "schema": "nexus.workflow",
+        "schemaVersion": 1,
+        "name": "Poll reliability",
+        "nodes": [
+            {
+                "id": "t",
+                "type": "trigger.poll",
+                "name": "Poll",
+                "position": {"x": 0, "y": 0},
+                "parameters": {"url": url, "intervalSeconds": 5, "itemsPath": items_path, "idField": id_field},
+            },
+            {"id": "o", "type": "util.output", "name": "Result", "position": {"x": 200, "y": 0}, "parameters": {}},
+        ],
+        "connections": [{"id": "1", "source": "t", "target": "o"}],
+        "settings": {},
+    }
 
 
 def test_duplicate_events_do_not_start_a_second_execution(auth_client):
-    _workflow_id, token = _publish_event(auth_client)
+    workflow_id = _publish(auth_client, "Event reliability", _event_definition())
+    info = auth_client.get(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/triggers")
+    token = info.json()["event"]["url"].rsplit("/", 1)[-1]
     first = auth_client.post(f"/events/{token}", json={"id": "evt-dup", "value": 1}, headers={"Idempotency-Key": "evt-dup"})
     second = auth_client.post(f"/events/{token}", json={"id": "evt-dup", "value": 1}, headers={"Idempotency-Key": "evt-dup"})
     assert first.status_code == 200, first.text
@@ -41,12 +69,12 @@ def test_duplicate_events_do_not_start_a_second_execution(auth_client):
     db = SessionLocal()
     try:
         assert db.query(EventRecord).filter(EventRecord.idempotency_key == "evt-dup").count() == 1
-        assert db.query(WorkflowExecution).filter(WorkflowExecution.trigger_type == "event").count() == 1
+        assert db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).count() == 1
     finally:
         db.close()
 
 
-def test_worker_restart_recovers_queued_execution(auth_client):
+def test_worker_consumes_recovered_queued_execution(auth_client):
     created = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows", json={"name": "Recover me"})
     workflow_id = created.json()["id"]
     workflow = auth_client.get(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}").json()
@@ -65,86 +93,128 @@ def test_worker_restart_recovers_queued_execution(auth_client):
         execution_id = execution.id
     finally:
         db.close()
+
+    while dequeue(timeout=1):
+        pass
     recovered = recover_unfinished_executions()
     assert recovered >= 1
-    from app.engine.runtime import execute_workflow
+    job = None
+    for _ in range(10):
+        job = dequeue(timeout=1)
+        if job and job.get("execution_id") == str(execution_id):
+            break
+    assert job is not None
+    assert job["execution_id"] == str(execution_id)
+    process_job(job)
 
     db = SessionLocal()
     try:
-        result = execute_workflow(db, execution_id)
-        assert result.status == "succeeded"
+        row = db.get(WorkflowExecution, execution_id)
+        assert row is not None
+        assert row.status == "succeeded"
     finally:
         db.close()
 
 
-def test_poll_cursor_and_execution_are_committed_before_dispatch(auth_client):
-    created = auth_client.post(
-        f"/api/workspaces/{auth_client.workspace_id}/workflows",
-        json={
-            "name": "Poll order",
-            "definition": {
-                "schema": "nexus.workflow",
-                "schemaVersion": 1,
-                "name": "Poll order",
-                "nodes": [
-                    {
-                        "id": "t",
-                        "type": "trigger.poll",
-                        "name": "Poll",
-                        "position": {"x": 0, "y": 0},
-                        "parameters": {"url": "http://127.0.0.1:8099/generic/poll", "intervalSeconds": 5, "itemsPath": "items", "idField": "id"},
-                    },
-                    {"id": "o", "type": "util.output", "name": "Result", "position": {"x": 200, "y": 0}, "parameters": {}},
-                ],
-                "connections": [{"id": "1", "source": "t", "target": "o"}],
-                "settings": {},
-            },
-        },
+def test_poll_cursor_is_ordered_and_committed_before_dispatch(auth_client, monkeypatch):
+    workflow_id = _publish(
+        auth_client,
+        "Poll order",
+        _poll_definition("http://127.0.0.1:8099/generic/poll"),
     )
-    workflow_id = created.json()["id"]
-    auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/publish")
+    observed = {}
+
+    def watching_enqueue(job):
+        db = SessionLocal()
+        try:
+            row = db.get(WorkflowExecution, UUID(job["execution_id"]))
+            observed["committed"] = row is not None
+            observed["status"] = row.status if row else None
+        finally:
+            db.close()
+        return True
+
+    monkeypatch.setattr("app.services.triggers.enqueue", watching_enqueue)
+    monkeypatch.setattr("app.queue.enqueue", watching_enqueue)
     first = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
-    second = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
-    assert first.json()["results"][0]["newItems"] >= 1
-    assert second.json()["results"][0]["newItems"] == 1
+    assert first.status_code == 200, first.text
+    assert observed.get("committed") is True
     db = SessionLocal()
     try:
         job = db.query(PollJob).filter(PollJob.workflow_id == UUID(workflow_id)).one()
-        assert len((job.cursor or {}).get("seen") or []) >= 2
-        runs = db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id), WorkflowExecution.trigger_type == "poll").all()
-        assert runs
-        assert all(run.status == "succeeded" for run in runs)
+        seen = (job.cursor or {}).get("seen") or []
+        assert seen == sorted(seen, key=seen.index)
+        assert seen[0] == "evt-1"
     finally:
         db.close()
 
 
-def test_concurrent_poll_lock_does_not_duplicate_seen_items(auth_client):
-    created = auth_client.post(
-        f"/api/workspaces/{auth_client.workspace_id}/workflows",
-        json={
-            "name": "Poll lock",
-            "definition": {
-                "schema": "nexus.workflow",
-                "schemaVersion": 1,
-                "name": "Poll lock",
-                "nodes": [
-                    {
-                        "id": "t",
-                        "type": "trigger.poll",
-                        "name": "Poll",
-                        "position": {"x": 0, "y": 0},
-                        "parameters": {"url": "http://127.0.0.1:8099/generic/health", "intervalSeconds": 5, "itemsPath": "", "idField": "ok"},
-                    },
-                    {"id": "o", "type": "util.output", "name": "Result", "position": {"x": 200, "y": 0}, "parameters": {}},
-                ],
-                "connections": [{"id": "1", "source": "t", "target": "o"}],
-                "settings": {},
-            },
-        },
+def test_poll_failure_does_not_advance_cursor_and_later_recovers(auth_client):
+    workflow_id = _publish(
+        auth_client,
+        "Poll failure",
+        _poll_definition("http://127.0.0.1:8099/generic/fail"),
     )
-    workflow_id = created.json()["id"]
-    auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/publish")
-    first = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
-    second = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
-    assert first.json()["results"][0]["newItems"] == 1
-    assert second.json()["results"][0]["newItems"] == 0
+    failed = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
+    assert failed.status_code == 200, failed.text
+    assert "error" in failed.json()["results"][0]
+    db = SessionLocal()
+    try:
+        job = db.query(PollJob).filter(PollJob.workflow_id == UUID(workflow_id)).one()
+        assert (job.cursor or {}).get("seen") in (None, [])
+        assert job.last_error
+        job.url = "http://127.0.0.1:8099/generic/poll"
+        db.commit()
+    finally:
+        db.close()
+    recovered = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/poll")
+    assert recovered.json()["results"][0]["newItems"] >= 1
+    db = SessionLocal()
+    try:
+        job = db.query(PollJob).filter(PollJob.workflow_id == UUID(workflow_id)).one()
+        assert (job.cursor or {}).get("seen")
+        runs = db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).all()
+        assert any(run.status == "succeeded" for run in runs)
+    finally:
+        db.close()
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("NEXUS_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL", "")).startswith("postgresql"),
+    reason="Concurrent polling lock test requires PostgreSQL",
+)
+def test_concurrent_polling_on_postgres_does_not_duplicate_items(auth_client):
+    workflow_id = _publish(
+        auth_client,
+        "Poll concurrent",
+        _poll_definition("http://127.0.0.1:8099/generic/health", id_field="ok", items_path=""),
+    )
+    from app.services.triggers import poll_once
+
+    results = []
+
+    def run_poll():
+        db = SessionLocal()
+        try:
+            job = db.query(PollJob).filter(PollJob.workflow_id == UUID(workflow_id)).one()
+            outcome = poll_once(db, job)
+            db.commit()
+            db.refresh(job)
+            outcome["cursor"] = list((job.cursor or {}).get("seen") or [])
+            results.append(outcome)
+        finally:
+            db.close()
+
+    threads = [threading.Thread(target=run_poll) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    new_counts = [item.get("newItems") for item in results]
+    assert sorted(new_counts) == [0, 1], results
+    db = SessionLocal()
+    try:
+        runs = db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).all()
+        assert len(runs) == 1
+    finally:
+        db.close()

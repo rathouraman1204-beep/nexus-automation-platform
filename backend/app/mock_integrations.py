@@ -143,6 +143,13 @@ def generic_health():
     return {"ok": True}
 
 
+@app.get("/generic/fail")
+def generic_fail():
+    from fastapi import HTTPException
+
+    raise HTTPException(status_code=503, detail="mock poll unavailable")
+
+
 @app.get("/generic/poll")
 def generic_poll():
     _poll_counter["value"] += 1
