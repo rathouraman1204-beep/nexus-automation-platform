@@ -20,6 +20,8 @@ def _redis():
 
 
 def enforce_rate_limit(request: Request, bucket: str, limit: int, window_seconds: int) -> None:
+    if get_settings().nexus_env == "test":
+        return
     ip = request.client.host if request.client else "unknown"
     key = f"rl:{bucket}:{ip}"
     client = _redis()

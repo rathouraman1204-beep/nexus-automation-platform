@@ -36,7 +36,7 @@ Security is a release requirement. This document describes the controls implemen
 ## Webhooks
 
 - Production webhook URLs contain an unguessable path token.
-- When a secret is configured, NEXUS verifies an HMAC signature header before enqueueing.
+- Publish generates a webhook secret, returns it once, and stores a keyed hash plus a Fernet-encrypted copy. The encrypted copy is used only to verify HMAC-SHA256 against the raw request body. The plaintext secret is not stored, logged, or returned again.
 - Unsigned development hooks are rejected in production unless the registration explicitly uses a shared secret.
 - Webhook payloads are size-limited.
 
@@ -55,17 +55,27 @@ The local mock integration server used by tests is reachable only when `NEXUS_AL
 
 ## Execution sandbox
 
-User code never runs with `eval` or `exec` inside the API or worker process. The code node:
+The earlier restricted Python subprocess is not a secure boundary against hostile Python code. NEXUS no longer uses that subprocess for user code.
 
-- Writes the script to a temporary directory
-- Starts a fresh Python interpreter subprocess
-- Passes input on stdin as JSON
-- Applies a timeout and kills the process group on expiry
-- Strips environment variables except a minimal PATH
-- Allows a small import list
-- Caps output size
+User code runs only when the container runtime is verified rootless. A reachable Docker or Podman daemon is not enough. If rootless mode cannot be established, code nodes fail closed.
 
-This is process isolation, not a full multi-tenant microVM. Hostile code on a shared host remains a residual risk; production deployments should run workers with OS-level restrictions.
+- Rootless Podman or Docker, verified at runtime
+- No network (`--network none`)
+- Read-only root filesystem
+- Read-only bind of the runner directory
+- Temporary `/tmp` with `noexec`, `nosuid`, and `nodev`
+- All capabilities dropped
+- `no-new-privileges`
+- Unprivileged user `65534`
+- CPU, memory, and process limits
+- No host credentials, no Docker socket, and no extra mounts
+- Default runtime seccomp filter
+
+`GET /api/health` reports the active isolation capabilities. If no container runtime is available, code nodes fail closed. They do not fall back to the host Python process.
+
+AppArmor is reported from the running container. If the container reports `kernel`, `unconfined`, or no profile, NEXUS records AppArmor as not enforced. It does not claim AppArmor protection in that case.
+
+This is stronger isolation than a restricted interpreter. It is still not a dedicated VM or gVisor sandbox. A container shares the host kernel.
 
 ## Input validation and rate limiting
 
@@ -104,7 +114,8 @@ Connectors request the minimum OAuth scopes needed for the implemented actions. 
 
 ## Residual risks
 
-- Subprocess sandboxing is weaker than a dedicated VM or gVisor.
+- Container isolation is weaker than a dedicated VM or gVisor. AppArmor profile enforcement depends on the host.
+- Webhook requests without a valid HMAC signature are rejected. Callers must sign the raw body with the secret shown once at publish time.
 - A stolen `NEXUS_ENCRYPTION_KEY` decrypts stored credentials.
 - Self-hosted operators control TLS, backups, and host hardening.
 - Live third-party behavior depends on provider APIs and granted scopes.

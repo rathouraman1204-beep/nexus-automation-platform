@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 from app.db import get_db, utcnow
 from app.deps import get_current_user, get_membership
 from app.engine.validator import WorkflowValidationError, validate_workflow
-from app.models import ScheduledJob, User, WebhookRegistration, Workflow, WorkflowExecution, WorkflowVersion
+from app.models import EventRegistration, PollJob, ScheduledJob, User, WebhookRegistration, Workflow, WorkflowExecution, WorkflowVersion
 from app.queue import enqueue
-from app.security import hash_secret
+from app.security import encrypt_payload, hash_secret
 from app.services.audit import write_audit
 from app.services.workflow_builder import generate_workflow
 from app.services.workflows import create_workflow, save_draft
@@ -125,14 +125,18 @@ def publish(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_curr
     payload = serialize_workflow(db, workflow)
     if db.info.get("webhook_secret"):
         payload["webhookSecret"] = db.info.pop("webhook_secret")
-        payload["webhookSecretNotice"] = "Store this secret now. NEXUS keeps only a hash."
+        payload["webhookSecretNotice"] = (
+            "Store this secret now. NEXUS keeps a keyed hash and an encrypted copy used only to verify HMAC signatures."
+        )
     return payload
 
 
 def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
     nodes = definition.get("nodes") or []
     has_webhook = any(node.get("type") == "trigger.webhook" for node in nodes)
+    has_event = any(node.get("type") == "trigger.event" for node in nodes)
     schedule_nodes = [node for node in nodes if node.get("type") == "trigger.schedule"]
+    poll_nodes = [node for node in nodes if node.get("type") == "trigger.poll"]
     existing_hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow.id).one_or_none()
     if has_webhook and existing_hook is None:
         secret = secrets.token_urlsafe(24)
@@ -142,6 +146,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
                 workflow_id=workflow.id,
                 path_token=secrets.token_urlsafe(18),
                 secret_hash=hash_secret(secret),
+                encrypted_secret=encrypt_payload({"secret": secret}),
                 secret_hint=secret[-4:],
                 is_active=True,
             )
@@ -170,6 +175,102 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
                 is_active=True,
             )
         )
+
+    db.query(PollJob).filter(PollJob.workflow_id == workflow.id).delete()
+    for node in poll_nodes:
+        params = node.get("parameters") or {}
+        url = params.get("url")
+        if not url:
+            raise HTTPException(status_code=400, detail="Polling trigger requires a url")
+        from app.security import SSRFError, assert_safe_url
+
+        try:
+            from app.config import get_settings
+
+            assert_safe_url(str(url), allow_mock=get_settings().nexus_allow_mock_integrations)
+        except SSRFError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        db.add(
+            PollJob(
+                workspace_id=workflow.workspace_id,
+                workflow_id=workflow.id,
+                node_key=node.get("id") or "poll",
+                url=str(url),
+                interval_seconds=int(params.get("intervalSeconds") or 60),
+                items_path=str(params.get("itemsPath") or "items"),
+                id_field=str(params.get("idField") or "id"),
+                cursor={"seen": []},
+                next_poll_at=utcnow(),
+                is_active=True,
+            )
+        )
+
+    existing_event = db.query(EventRegistration).filter(EventRegistration.workflow_id == workflow.id).one_or_none()
+    if has_event and existing_event is None:
+        db.add(
+            EventRegistration(
+                workspace_id=workflow.workspace_id,
+                workflow_id=workflow.id,
+                path_token=secrets.token_urlsafe(18),
+                is_active=True,
+            )
+        )
+    elif has_event and existing_event:
+        existing_event.is_active = True
+    elif existing_event:
+        existing_event.is_active = False
+
+
+@router.get("/workspaces/{workspace_id}/workflows/{workflow_id}/triggers")
+def trigger_info(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db)
+    from app.config import get_settings
+
+    public = get_settings().nexus_public_url.rstrip("/")
+    hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow_id, WebhookRegistration.workspace_id == workspace_id).one_or_none()
+    event = db.query(EventRegistration).filter(EventRegistration.workflow_id == workflow_id, EventRegistration.workspace_id == workspace_id).one_or_none()
+    polls = db.query(PollJob).filter(PollJob.workflow_id == workflow_id, PollJob.workspace_id == workspace_id).all()
+    return {
+        "webhook": None if hook is None else {"url": f"{public}/hooks/{hook.path_token}", "active": hook.is_active},
+        "event": None if event is None else {"url": f"{public}/events/{event.path_token}", "active": event.is_active},
+        "polls": [
+            {
+                "url": job.url,
+                "intervalSeconds": job.interval_seconds,
+                "nextPollAt": job.next_poll_at.isoformat(),
+                "lastPollAt": job.last_poll_at.isoformat() if job.last_poll_at else None,
+                "cursorSize": len((job.cursor or {}).get("seen") or []),
+                "lastError": job.last_error,
+                "active": job.is_active,
+            }
+            for job in polls
+        ],
+    }
+
+
+@router.post("/workspaces/{workspace_id}/workflows/{workflow_id}/poll")
+def poll_now(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    jobs = db.query(PollJob).filter(PollJob.workflow_id == workflow_id, PollJob.workspace_id == workspace_id, PollJob.is_active.is_(True)).all()
+    if not jobs:
+        raise HTTPException(status_code=404, detail="No active polling trigger")
+    from app.services.triggers import poll_once
+
+    from app.services.triggers import dispatch_executions
+
+    results = []
+    pending: list[str] = []
+    for job in jobs:
+        try:
+            result = poll_once(db, job)
+            pending.extend(result.get("executions") or [])
+            results.append(result)
+        except Exception as exc:
+            job.last_error = str(exc)
+            results.append({"error": str(exc)})
+    db.commit()
+    dispatch_executions(db, pending)
+    return {"results": results}
 
 
 @router.post("/workspaces/{workspace_id}/workflows/{workflow_id}/run")

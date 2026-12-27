@@ -25,6 +25,8 @@ agents 1---* agent_executions
 workflows 1---* workflow_executions 1---* execution_node_runs
 workflow_executions 1---* execution_logs
 workspaces 1---* webhook_registrations
+workspaces 1---* event_registrations 1---* event_records
+workspaces 1---* poll_jobs
 workspaces 1---* scheduled_jobs
 workspaces 1---* audit_events
 workspaces 1---* usage_records
@@ -262,7 +264,7 @@ Catalog rows so the hub can be queried and documented. Runtime connector code re
 | workspace_id | uuid fk | Indexed |
 | workflow_id | uuid fk | |
 | workflow_version_id | uuid fk | |
-| trigger_type | text | `manual`, `test`, `webhook`, `schedule`, `retry` |
+| trigger_type | text | `manual`, `test`, `webhook`, `schedule`, `poll`, `event`, `retry` |
 | status | text | `queued`, `running`, `waiting`, `succeeded`, `failed`, `cancelled` |
 | input | jsonb | |
 | output | jsonb | |
@@ -311,7 +313,51 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | workflow_id | uuid fk | |
 | path_token | text unique | Unguessable public path |
 | secret_hash | text | HMAC secret hash |
+| encrypted_secret | bytea null | Fernet ciphertext used only to verify webhook HMAC |
 | is_active | boolean | |
+| created_at | timestamptz | |
+
+### poll_jobs
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid pk | |
+| workspace_id | uuid fk | |
+| workflow_id | uuid fk | |
+| node_key | text | |
+| url | text | SSRF-checked poll target |
+| interval_seconds | integer | |
+| items_path | text | |
+| id_field | text | |
+| cursor | jsonb | Durable seen-id set |
+| next_poll_at | timestamptz | Indexed |
+| last_poll_at | timestamptz null | |
+| last_error | text null | |
+| is_active | boolean | |
+
+### event_registrations
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid pk | |
+| workspace_id | uuid fk | |
+| workflow_id | uuid fk | |
+| path_token | text unique | Public event URL token |
+| is_active | boolean | |
+| created_at | timestamptz | |
+
+### event_records
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid pk | |
+| workspace_id | uuid fk | |
+| registration_id | uuid fk | |
+| workflow_id | uuid fk | |
+| execution_id | uuid null | |
+| payload | jsonb | |
+| idempotency_key | text null | Unique per registration when present |
+| status | text | |
 | created_at | timestamptz | |
 
 ### scheduled_jobs

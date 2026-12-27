@@ -82,6 +82,8 @@ npm run build
 
 Engine tests cover manual trigger, transform, condition, HTTP, webhook, approval, retry, cancel, loop limits, and SSRF rejection. Connector tests use the mock integration server. They do not call live Gmail, Slack, or other vendor APIs.
 
+End-to-end tests in `backend/tests/test_e2e_running_app.py` start a live API process and exercise the two required workflows over HTTP. The HTTP node calls the mock integration server. Those calls are not live vendor requests.
+
 ## Code style
 
 - Python: typed public functions, Pydantic at boundaries, no secret values in exceptions.

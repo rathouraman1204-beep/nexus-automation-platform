@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     max_payload_bytes: int = 1_000_000
     default_execution_timeout: int = 300
     code_timeout_seconds: int = 5
+    nexus_code_runtime: str = "auto"
+    nexus_code_image: str = "docker.io/library/python:3.12-slim"
 
     @property
     def cors_origin_list(self) -> List[str]:

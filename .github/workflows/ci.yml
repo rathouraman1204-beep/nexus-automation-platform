@@ -39,6 +39,7 @@ jobs:
       NEXUS_SECRET_KEY: ci-secret-key-not-for-production
       NEXUS_ENCRYPTION_KEY: x5DaQwmLviHRS36w6uWVevZSMuIt0eOnJzt7jn68m6A=
       DATABASE_URL: postgresql+psycopg://nexus:nexus@localhost:5432/nexus_test
+      NEXUS_TEST_DATABASE_URL: postgresql+psycopg://nexus:nexus@localhost:5432/nexus_test
       REDIS_URL: redis://localhost:6379/0
       NEXUS_ALLOW_MOCK_INTEGRATIONS: "true"
       NEXUS_MOCK_INTEGRATION_URL: http://127.0.0.1:8099
@@ -50,7 +51,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: pytest -q
+      - run: sudo apt-get update && sudo apt-get install -y podman uidmap
+      - run: podman pull docker.io/library/python:3.12-slim
+      - run: podman info --format '{{.Host.Security.Rootless}}' | grep -qx true
+      - run: python -c "import os; from sqlalchemy import create_engine, text; url = os.environ['NEXUS_TEST_DATABASE_URL']; engine = create_engine(url); connection = engine.connect(); print('NEXUS test database:', connection.execute(text('select current_database()')).scalar()); print('NEXUS test dialect:', engine.dialect.name); connection.close()"
+      - run: NEXUS_CODE_RUNTIME=podman pytest --tb=short -rs
 
   frontend:
     runs-on: ubuntu-latest

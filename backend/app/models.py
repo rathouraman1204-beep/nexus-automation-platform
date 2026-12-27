@@ -287,6 +287,7 @@ class WebhookRegistration(Base):
     workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
     path_token: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     secret_hash: Mapped[str] = mapped_column(String(128))
+    encrypted_secret: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     secret_hint: Mapped[str] = mapped_column(String(16), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -357,6 +358,50 @@ class OAuthState(Base):
     redirect_uri: Mapped[str] = mapped_column(String(400))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PollJob(Base):
+    __tablename__ = "poll_jobs"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)
+    workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
+    node_key: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(500))
+    interval_seconds: Mapped[int] = mapped_column(Integer, default=60)
+    items_path: Mapped[str] = mapped_column(String(120), default="items")
+    id_field: Mapped[str] = mapped_column(String(80), default="id")
+    cursor: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    next_poll_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    last_poll_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class EventRegistration(Base):
+    __tablename__ = "event_registrations"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)
+    workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
+    path_token: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EventRecord(Base):
+    __tablename__ = "event_records"
+    __table_args__ = (UniqueConstraint("registration_id", "idempotency_key"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)
+    registration_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("event_registrations.id"), index=True)
+    workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
+    execution_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="received")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class WorkspaceKV(Base, TimestampMixin):

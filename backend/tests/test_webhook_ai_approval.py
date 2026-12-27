@@ -43,7 +43,14 @@ def test_webhook_ai_structured_approval_final_action(auth_client):
     hook = auth_client.get(f"/api/workspaces/{workspace_id}/workflows/{workflow_id}/webhook")
     assert hook.json()["registered"] is True
     path = hook.json()["url"].rsplit("/", 1)[-1]
-    triggered = auth_client.post(f"/hooks/{path}", json={"invoice": "INV-9", "vendor": "Northwind"})
+    import hashlib
+    import hmac
+    import json
+
+    secret = published.json()["webhookSecret"]
+    body = json.dumps({"invoice": "INV-9", "vendor": "Northwind"}).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    triggered = auth_client.post(f"/hooks/{path}", content=body, headers={"Content-Type": "application/json", "X-Nexus-Signature": signature})
     assert triggered.status_code == 200, triggered.text
     execution_id = triggered.json()["executionId"]
     detail = auth_client.get(f"/api/workspaces/{workspace_id}/executions/{execution_id}")

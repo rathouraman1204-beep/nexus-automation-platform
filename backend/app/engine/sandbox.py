@@ -1,7 +1,7 @@
 import json
 import os
+import shutil
 import subprocess
-import sys
 import tempfile
 from typing import Any
 
@@ -45,8 +45,8 @@ exec(compile(user_code, "<nexus-code>", "exec"), {"__builtins__": {
     "sorted": sorted, "enumerate": enumerate, "zip": zip, "list": list,
     "dict": dict, "str": str, "int": int, "float": float, "bool": bool,
     "abs": abs, "round": round, "isinstance": isinstance, "print": print,
-    "Exception": Exception, "ValueError": ValueError, "True": True,
-    "False": False, "None": None,
+    "Exception": Exception, "ValueError": ValueError, "ImportError": ImportError,
+    "True": True, "False": False, "None": None,
 }}, local_vars)
 result = local_vars.get("output_items", output_items)
 json.dump({"items": result}, sys.stdout)
@@ -57,31 +57,172 @@ class SandboxError(RuntimeError):
     pass
 
 
+_RUNTIME_CACHE: dict[str, str | None] = {}
+_APPARMOR_CACHE: dict[str, str] = {}
+
+
+def _run(command: list[str], timeout: int = 8) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(command, capture_output=True, check=False, timeout=timeout)
+
+
+def _is_rootless(runtime: str) -> bool:
+    name = os.path.basename(runtime)
+    try:
+        if name == "podman":
+            probe = _run([runtime, "info", "--format", "{{.Host.Security.Rootless}}"])
+            return probe.returncode == 0 and probe.stdout.decode().strip().lower() == "true"
+        if name == "docker":
+            probe = _run([runtime, "info", "--format", "{{json .SecurityOptions}}"])
+            if probe.returncode != 0:
+                return False
+            options = probe.stdout.decode().lower()
+            return "rootless" in options
+    except subprocess.TimeoutExpired:
+        return False
+    return False
+
+
+def _runtime() -> str | None:
+    settings = get_settings()
+    preferred = (settings.nexus_code_runtime or "auto").lower()
+    if preferred in _RUNTIME_CACHE:
+        return _RUNTIME_CACHE[preferred]
+    candidates = []
+    if preferred in {"auto", "podman"}:
+        candidates.append("podman")
+    if preferred in {"auto", "docker"}:
+        candidates.append("docker")
+    for name in candidates:
+        path = shutil.which(name)
+        if not path:
+            continue
+        try:
+            probe = _run([path, "info"])
+        except subprocess.TimeoutExpired:
+            continue
+        if probe.returncode == 0 and _is_rootless(path):
+            _RUNTIME_CACHE[preferred] = path
+            return path
+    _RUNTIME_CACHE[preferred] = None
+    return None
+
+
+def _apparmor_status(runtime: str | None) -> str:
+    if not runtime:
+        return "not verified; no rootless runtime"
+    if runtime in _APPARMOR_CACHE:
+        return _APPARMOR_CACHE[runtime]
+    settings = get_settings()
+    try:
+        probe = _run(
+            [
+                runtime,
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--security-opt",
+                "no-new-privileges",
+                settings.nexus_code_image,
+                "cat",
+                "/proc/self/attr/current",
+            ],
+            timeout=20,
+        )
+        value = (probe.stdout or b"").decode().strip() or "unavailable"
+    except Exception:
+        value = "unavailable"
+    if value in {"", "unavailable", "kernel"} or value.startswith("unconfined"):
+        status = f"not enforced; container reported {value or 'unavailable'}"
+    else:
+        status = f"profile reported: {value}"
+    _APPARMOR_CACHE[runtime] = status
+    return status
+
+
+def isolation_capabilities() -> dict[str, Any]:
+    runtime = _runtime()
+    rootless = bool(runtime)
+    return {
+        "containerRuntime": os.path.basename(runtime) if runtime else None,
+        "rootless": rootless,
+        "networkDisabled": rootless,
+        "readOnlyFilesystem": rootless,
+        "seccomp": rootless,
+        "apparmor": _apparmor_status(runtime),
+        "subprocessFallback": False,
+        "boundary": (
+            "User code runs only after the runtime is verified rootless. "
+            "The container has no network, a read-only root filesystem, dropped capabilities, "
+            "no-new-privileges, and CPU, memory, and process limits. "
+            "A rootful Docker or Podman daemon is rejected. "
+            "The previous restricted Python subprocess is not used and is not a secure sandbox. "
+            "Container isolation is not VM or gVisor isolation."
+        ),
+    }
+
+
 def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = None) -> list[dict[str, Any]]:
     settings = get_settings()
     timeout = timeout or settings.code_timeout_seconds
     if len(code) > 20_000:
         raise SandboxError("Code exceeds the 20KB limit")
-    wrapper = WRAPPER % (sorted(ALLOWED_IMPORTS),)
+    runtime = _runtime()
+    if runtime is None:
+        raise SandboxError("User code execution requires a verified rootless container runtime")
+    image = settings.nexus_code_image
     with tempfile.TemporaryDirectory(prefix="nexus-code-") as tmp:
+        os.chmod(tmp, 0o755)
         script = os.path.join(tmp, "runner.py")
         with open(script, "w", encoding="utf-8") as handle:
-            handle.write(wrapper)
-        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "PYTHONHASHSEED": "0"}
+            handle.write(WRAPPER % (sorted(ALLOWED_IMPORTS),))
+        os.chmod(script, 0o444)
+        command = [
+            runtime,
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,nodev,size=16m",
+            "--memory",
+            "128m",
+            "--memory-swap",
+            "128m",
+            "--cpus",
+            "0.50",
+            "--pids-limit",
+            "32",
+            "--security-opt",
+            "no-new-privileges",
+            "--cap-drop",
+            "ALL",
+            "--user",
+            "65534:65534",
+            "-v",
+            f"{tmp}:/sandbox:ro",
+            "-w",
+            "/sandbox",
+            image,
+            "python",
+            "/sandbox/runner.py",
+        ]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin")}
         try:
             completed = subprocess.run(
-                [sys.executable, script],
+                command,
                 input=json.dumps({"code": code, "items": items}).encode(),
                 capture_output=True,
-                timeout=timeout,
+                timeout=timeout + 15,
                 env=env,
-                cwd=tmp,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
             raise SandboxError("Code execution timed out") from exc
     if completed.returncode != 0:
-        err = completed.stderr.decode()[-2000:]
+        err = (completed.stderr or completed.stdout).decode()[-2000:]
         raise SandboxError(err or "Code execution failed")
     try:
         payload = json.loads(completed.stdout.decode() or "{}")
@@ -90,6 +231,8 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
     result = payload.get("items", [])
     if not isinstance(result, list):
         raise SandboxError("Code node must assign a list to output_items")
+    if len(json.dumps(result)) > 200_000:
+        raise SandboxError("Code node output exceeds the size limit")
     normalized = []
     for item in result:
         if isinstance(item, dict) and "json" in item:
