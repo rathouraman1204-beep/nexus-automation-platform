@@ -7,6 +7,8 @@
 
 # Python
 backend/.venv/
+backend/alembic/versions/__pycache__/
+frontend/package-lock.json.bak
 backend/**/__pycache__/
 backend/**/*.pyc
 backend/.pytest_cache/

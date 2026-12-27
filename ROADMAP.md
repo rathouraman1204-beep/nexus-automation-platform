@@ -5,17 +5,19 @@ This roadmap separates the current foundation from later product work. Status is
 ## Foundation — current delivery target
 
 - [x] Architecture, schema, security, and development docs
-- [ ] Authenticated workspaces and role foundations
-- [ ] Workflow Studio with real persistence
-- [ ] Execution engine with durable history
-- [ ] Node catalog across the required categories
-- [ ] Initial connectors with encrypted credentials
-- [ ] Agent runtime and Agent Studio
-- [ ] Multi-agent team foundations
-- [ ] Natural-language draft workflow generation
-- [ ] Execution Center, approvals, webhooks, schedules
-- [ ] Automated tests and CI
-- [ ] Docker Compose self-host path
+- [x] Authenticated workspaces and role foundations
+- [x] Workflow Studio with real persistence
+- [x] Execution engine with durable history
+- [x] Node catalog across the required categories
+- [x] Initial connectors with encrypted credentials
+- [x] Agent runtime and Agent Studio
+- [x] Multi-agent team foundations
+- [x] Natural-language draft workflow generation
+- [x] Execution Center, approvals, webhooks, schedules
+- [x] Automated tests and CI
+- [x] Docker Compose self-host path
+
+Live vendor OAuth and model calls remain pending until credentials are supplied. Connector clients are implemented and tested against the local mock integration environment.
 
 Checkboxes above are updated as implementation lands. Documentation existing first does not mean the runtime is finished.
 

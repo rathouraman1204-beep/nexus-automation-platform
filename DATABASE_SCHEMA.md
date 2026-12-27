@@ -368,6 +368,18 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | metadata | jsonb | |
 | created_at | timestamptz | |
 
+### workspace_kv
+
+Workspace-scoped key/value storage used by storage nodes.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid pk | |
+| workspace_id | uuid fk | |
+| key | text | Unique per workspace |
+| value | jsonb | |
+| created_at / updated_at | timestamptz | |
+
 ### oauth_states
 
 | Column | Type | Notes |

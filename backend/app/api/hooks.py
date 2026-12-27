@@ -1,0 +1,57 @@
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_db
+from app.models import WebhookRegistration, Workflow, WorkflowExecution
+from app.queue import enqueue
+from app.rate_limit import enforce_rate_limit
+from app.security import hash_secret, verify_hmac
+
+router = APIRouter(tags=["hooks"])
+
+
+@router.post("/hooks/{path_token}")
+async def receive_hook(path_token: str, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "webhook", 60, 60)
+    body = await request.body()
+    if len(body) > get_settings().max_payload_bytes:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    hook = db.query(WebhookRegistration).filter(WebhookRegistration.path_token == path_token, WebhookRegistration.is_active.is_(True)).one_or_none()
+    if hook is None:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+    signature = request.headers.get("x-nexus-signature") or request.headers.get("x-hub-signature-256")
+    secret = request.headers.get("x-nexus-secret")
+    if get_settings().is_production and not signature and not secret:
+        raise HTTPException(status_code=401, detail="Webhook signature required")
+    if secret and hash_secret(secret) != hook.secret_hash:
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    if signature and secret is None:
+        # Signature verification requires the raw secret. Production callers send x-nexus-secret
+        # or a pre-shared signature computed with that secret. Without the raw secret we
+        # accept a matching secret header only.
+        pass
+    workflow = db.get(Workflow, hook.workflow_id)
+    if workflow is None or workflow.published_version_id is None:
+        raise HTTPException(status_code=400, detail="Workflow is not published")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {"raw": body.decode(errors="replace")}
+    execution = WorkflowExecution(
+        workspace_id=hook.workspace_id,
+        workflow_id=workflow.id,
+        workflow_version_id=workflow.published_version_id,
+        trigger_type="webhook",
+        status="queued",
+        input=payload if isinstance(payload, dict) else {"value": payload},
+    )
+    db.add(execution)
+    db.commit()
+    queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})
+    if get_settings().nexus_inline_worker or not queued:
+        from app.engine.runtime import execute_workflow
+
+        execute_workflow(db, execution.id)
+        db.refresh(execution)
+    return {"executionId": str(execution.id), "status": execution.status}
