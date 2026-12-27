@@ -6,15 +6,19 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("NEXUS_ENV", "test")
-os.environ.setdefault("NEXUS_SECRET_KEY", "test-secret-key-please-change")
-os.environ.setdefault("NEXUS_ENCRYPTION_KEY", "x5DaQwmLviHRS36w6uWVevZSMuIt0eOnJzt7jn68m6A=")
-os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///./nexus_test.sqlite3")
-os.environ.setdefault("REDIS_URL", "redis://localhost:6379/15")
-os.environ.setdefault("NEXUS_ALLOW_MOCK_INTEGRATIONS", "true")
-os.environ.setdefault("NEXUS_MOCK_INTEGRATION_URL", "http://127.0.0.1:8099")
-os.environ.setdefault("NEXUS_INLINE_WORKER", "true")
-os.environ.setdefault("NEXUS_PUBLIC_URL", "http://localhost:8000")
+os.environ["NEXUS_ENV"] = "test"
+os.environ["NEXUS_SECRET_KEY"] = os.environ.get("NEXUS_SECRET_KEY") or "test-secret-key-please-change"
+os.environ["NEXUS_ENCRYPTION_KEY"] = "x5DaQwmLviHRS36w6uWVevZSMuIt0eOnJzt7jn68m6A="
+os.environ["REDIS_URL"] = os.environ.get("NEXUS_TEST_REDIS_URL") or "redis://localhost:6379/15"
+os.environ["NEXUS_ALLOW_MOCK_INTEGRATIONS"] = "true"
+os.environ["NEXUS_MOCK_INTEGRATION_URL"] = "http://127.0.0.1:8099"
+os.environ["NEXUS_INLINE_WORKER"] = "true"
+os.environ["NEXUS_PUBLIC_URL"] = "http://localhost:8000"
+# Never reuse a developer DATABASE_URL. Tests own an isolated database.
+if os.environ.get("NEXUS_TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["NEXUS_TEST_DATABASE_URL"]
+else:
+    os.environ["DATABASE_URL"] = "sqlite+pysqlite:///./nexus_test.sqlite3"
 
 from app.config import get_settings
 

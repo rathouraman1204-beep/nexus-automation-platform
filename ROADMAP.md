@@ -25,7 +25,8 @@ Checkboxes above are updated as implementation lands. Documentation existing fir
 
 - Stronger worker isolation with container-per-execution
 - Binary data and file storage for Drive and Gmail attachments
-- Polling triggers with durable cursors
+- [x] Polling triggers with durable cursors
+- [x] Durable inbound event triggers
 - Workflow version diff and rollback UI
 - Personal API tokens with scopes
 - Email invitation flow for team members

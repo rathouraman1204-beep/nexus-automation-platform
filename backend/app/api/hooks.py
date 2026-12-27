@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import WebhookRegistration, Workflow, WorkflowExecution
+from app.models import EventRegistration, WebhookRegistration, Workflow, WorkflowExecution
+from app.services.triggers import accept_event
 from app.queue import enqueue
 from app.rate_limit import enforce_rate_limit
 from app.security import hash_secret, verify_hmac
@@ -55,3 +56,27 @@ async def receive_hook(path_token: str, request: Request, db: Session = Depends(
         execute_workflow(db, execution.id)
         db.refresh(execution)
     return {"executionId": str(execution.id), "status": execution.status}
+
+
+@router.post("/events/{path_token}")
+async def receive_event(path_token: str, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "event", 60, 60)
+    body = await request.body()
+    if len(body) > get_settings().max_payload_bytes:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    registration = (
+        db.query(EventRegistration)
+        .filter(EventRegistration.path_token == path_token, EventRegistration.is_active.is_(True))
+        .one_or_none()
+    )
+    if registration is None:
+        raise HTTPException(status_code=404, detail="Event trigger not found")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {"raw": body.decode(errors="replace")}
+    if not isinstance(payload, dict):
+        payload = {"value": payload}
+    record = accept_event(db, registration, payload)
+    db.commit()
+    return {"eventId": str(record.id), "executionId": str(record.execution_id) if record.execution_id else None, "status": record.status}

@@ -5,8 +5,9 @@ from croniter import croniter
 
 from app.db import SessionLocal, utcnow
 from app.engine.runtime import execute_workflow
-from app.models import ScheduledJob, Workflow, WorkflowExecution
+from app.models import PollJob, ScheduledJob, Workflow, WorkflowExecution
 from app.queue import dequeue, enqueue
+from app.services.triggers import poll_once
 
 
 def process_job(job: dict) -> None:
@@ -45,6 +46,23 @@ def tick_schedules() -> None:
         db.close()
 
 
+def tick_polls() -> None:
+    db = SessionLocal()
+    try:
+        now = utcnow()
+        due = db.query(PollJob).filter(PollJob.is_active.is_(True), PollJob.next_poll_at <= now).all()
+        for job in due:
+            try:
+                poll_once(db, job)
+            except Exception as exc:
+                job.last_error = str(exc)
+                job.last_poll_at = now
+                job.next_poll_at = now
+        db.commit()
+    finally:
+        db.close()
+
+
 def main() -> None:
     last_tick = 0.0
     while True:
@@ -53,6 +71,7 @@ def main() -> None:
             process_job(job)
         if time.time() - last_tick > 15:
             tick_schedules()
+            tick_polls()
             last_tick = time.time()
 
 

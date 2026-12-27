@@ -338,6 +338,8 @@ def build_node_types() -> list[NodeType]:
         NodeType("trigger.manual", "Manual Trigger", "triggers", "Start a workflow from the studio or API.", _schema({}), any_object, any_object, execute_trigger),
         NodeType("trigger.webhook", "Webhook Trigger", "triggers", "Start a workflow from an HTTP webhook.", _schema({"path": {"type": "string"}}), any_object, any_object, execute_trigger),
         NodeType("trigger.schedule", "Schedule Trigger", "schedule", "Start a workflow on a cron schedule.", _schema({"cron": {"type": "string"}}, ["cron"]), any_object, any_object, execute_trigger),
+        NodeType("trigger.poll", "Polling Trigger", "triggers", "Poll an HTTP endpoint and start the workflow for new items. Cursor state is stored durably.", _schema({"url": {"type": "string"}, "intervalSeconds": {"type": "integer"}, "itemsPath": {"type": "string"}, "idField": {"type": "string"}}, ["url"]), any_object, any_object, execute_trigger),
+        NodeType("trigger.event", "Event Trigger", "triggers", "Start a workflow from a durable inbound event.", _schema({}), any_object, any_object, execute_trigger),
         NodeType("transform.set", "Set Fields", "transform", "Add or replace fields on each item.", _schema({"values": {"type": "object"}, "keepInput": {"type": "boolean"}}), any_object, any_object, execute_set),
         NodeType("transform.map", "Map Fields", "transform", "Rename fields using a mapping object.", _schema({"mapping": {"type": "object"}}, ["mapping"]), any_object, any_object, execute_map),
         NodeType("transform.filter", "Filter", "transform", "Keep items that match a condition.", _schema({"field": {"type": "string"}, "operator": {"type": "string"}, "value": {}}, ["field"]), any_object, any_object, execute_filter),

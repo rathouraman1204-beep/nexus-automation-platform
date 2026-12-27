@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.nodes.registry import catalog
+from app.engine.sandbox import isolation_capabilities
 from app.queue import redis_ok
 
 router = APIRouter(tags=["system"])
@@ -24,6 +25,7 @@ def health(db: Session = Depends(get_db)):
         "redis": redis_ok(),
         "environment": settings.nexus_env,
         "mockIntegrations": settings.nexus_allow_mock_integrations,
+        "sandbox": isolation_capabilities(),
     }
 
 

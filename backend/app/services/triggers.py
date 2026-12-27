@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import utcnow
+from app.models import EventRecord, EventRegistration, PollJob, Workflow, WorkflowExecution
+from app.queue import enqueue
+from app.security import assert_safe_url
+
+
+def _extract_items(payload: Any, items_path: str) -> list[dict[str, Any]]:
+    current = payload
+    if items_path:
+        for part in items_path.split("."):
+            if isinstance(current, dict):
+                current = current.get(part)
+            else:
+                current = None
+                break
+    if current is None:
+        current = payload
+    if isinstance(current, list):
+        items = current
+    elif isinstance(current, dict):
+        items = [current]
+    else:
+        items = [{"value": current}]
+    normalized = []
+    for item in items:
+        normalized.append(item if isinstance(item, dict) else {"value": item})
+    return normalized
+
+
+def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
+    settings = get_settings()
+    assert_safe_url(job.url, allow_mock=settings.nexus_allow_mock_integrations)
+    with httpx.Client(timeout=15, follow_redirects=False) as client:
+        response = client.get(job.url)
+    response.raise_for_status()
+    try:
+        payload = response.json()
+    except Exception:
+        payload = {"text": response.text[:4000]}
+    items = _extract_items(payload, job.items_path)
+    seen = set((job.cursor or {}).get("seen") or [])
+    fresh = []
+    for item in items:
+        item_id = str(item.get(job.id_field, item))
+        if item_id not in seen:
+            fresh.append(item)
+            seen.add(item_id)
+    job.cursor = {"seen": list(seen)[-500:]}
+    job.last_poll_at = utcnow()
+    job.last_error = None
+    job.next_poll_at = utcnow() + timedelta(seconds=max(5, job.interval_seconds))
+    started = []
+    if fresh:
+        workflow = db.get(Workflow, job.workflow_id)
+        if workflow and workflow.published_version_id:
+            execution = WorkflowExecution(
+                workspace_id=job.workspace_id,
+                workflow_id=workflow.id,
+                workflow_version_id=workflow.published_version_id,
+                trigger_type="poll",
+                status="queued",
+                input={"items": fresh, "poll": True, "source": job.url},
+            )
+            db.add(execution)
+            db.flush()
+            enqueue({"type": "workflow", "execution_id": str(execution.id)})
+            if settings.nexus_inline_worker:
+                from app.engine.runtime import execute_workflow
+
+                execute_workflow(db, execution.id)
+            started.append(str(execution.id))
+    return {"newItems": len(fresh), "executions": started, "cursorSize": len(job.cursor.get("seen") or [])}
+
+
+def accept_event(db: Session, registration: EventRegistration, payload: dict[str, Any]) -> EventRecord:
+    workflow = db.get(Workflow, registration.workflow_id)
+    record = EventRecord(
+        workspace_id=registration.workspace_id,
+        registration_id=registration.id,
+        workflow_id=registration.workflow_id,
+        payload=payload,
+        status="received",
+    )
+    db.add(record)
+    db.flush()
+    if workflow is None or workflow.published_version_id is None:
+        record.status = "rejected"
+        return record
+    execution = WorkflowExecution(
+        workspace_id=registration.workspace_id,
+        workflow_id=workflow.id,
+        workflow_version_id=workflow.published_version_id,
+        trigger_type="event",
+        status="queued",
+        input=payload,
+    )
+    db.add(execution)
+    db.flush()
+    record.execution_id = execution.id
+    record.status = "accepted"
+    enqueue({"type": "workflow", "execution_id": str(execution.id)})
+    if get_settings().nexus_inline_worker:
+        from app.engine.runtime import execute_workflow
+
+        execute_workflow(db, execution.id)
+        db.refresh(execution)
+        record.status = execution.status
+    return record
