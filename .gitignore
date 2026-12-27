@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+backend/.venv/
+backend/**/__pycache__/
+backend/**/*.pyc
+backend/.pytest_cache/
+backend/.mypy_cache/
+backend/*.egg-info/
+.pytest_cache/
+__pycache__/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+
+# Local data
+*.sqlite3
+*.db
+.nexus-data/
+tmp/
+.coverage
+htmlcov/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Test artifacts
+playwright-report/
+test-results/
