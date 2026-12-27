@@ -313,6 +313,7 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | workflow_id | uuid fk | |
 | path_token | text unique | Unguessable public path |
 | secret_hash | text | HMAC secret hash |
+| encrypted_secret | bytea null | Fernet ciphertext used only to verify webhook HMAC |
 | is_active | boolean | |
 | created_at | timestamptz | |
 
@@ -355,6 +356,7 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | workflow_id | uuid fk | |
 | execution_id | uuid null | |
 | payload | jsonb | |
+| idempotency_key | text null | Unique per registration when present |
 | status | text | |
 | created_at | timestamptz | |
 

@@ -26,6 +26,7 @@ def health(db: Session = Depends(get_db)):
         "environment": settings.nexus_env,
         "mockIntegrations": settings.nexus_allow_mock_integrations,
         "sandbox": isolation_capabilities(),
+        "userCodeRequiresContainer": True,
     }
 
 

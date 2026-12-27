@@ -55,22 +55,27 @@ The local mock integration server used by tests is reachable only when `NEXUS_AL
 
 ## Execution sandbox
 
-User code never runs with `eval` or `exec` inside the API or worker process. The code node:
+The earlier restricted Python subprocess is not a secure boundary against hostile Python code. NEXUS no longer uses that subprocess for user code.
 
-- Writes the runner to a temporary directory
-- Starts a fresh Python interpreter subprocess
-- Passes input on stdin as JSON
-- Applies CPU, memory, file-descriptor, process, and file-size rlimits
-- Starts a new session and times out the child
-- Strips environment variables except `PATH`, `HOME`, and `TMPDIR` inside the temp directory
-- Allows a small import list and blocks `socket`, `os`, and other unlisted modules
-- Restricts `open()` to read-only access inside the sandbox directory
-- Caps source and output size
-- When the host allows unprivileged user namespaces, launches the child through `unshare --user --map-root-user --net` so the sandbox has no network
+User code runs only when a container runtime is available:
 
-`GET /api/health` reports the active isolation capabilities, including whether the network namespace is available.
+- Rootless Podman or Docker
+- No network (`--network none`)
+- Read-only root filesystem
+- Read-only bind of the runner directory
+- Temporary `/tmp` with `noexec`, `nosuid`, and `nodev`
+- All capabilities dropped
+- `no-new-privileges`
+- Unprivileged user `65534`
+- CPU, memory, and process limits
+- No host credentials, no Docker socket, and no extra mounts
+- Default runtime seccomp filter
 
-This is process and, where possible, network-namespace isolation. It is not a virtual machine, container-per-execution, or gVisor sandbox. Hostile code on a shared host remains a residual risk; production deployments should run workers with additional OS-level restrictions.
+`GET /api/health` reports the active isolation capabilities. If no container runtime is available, code nodes fail closed. They do not fall back to the host Python process.
+
+AppArmor depends on the host. This development environment applied the runtime seccomp filter, but it did not expose a named AppArmor profile. That limitation is documented rather than claimed as completed hardening.
+
+This is stronger isolation than a restricted interpreter. It is still not a dedicated VM or gVisor sandbox.
 
 ## Input validation and rate limiting
 
@@ -109,7 +114,8 @@ Connectors request the minimum OAuth scopes needed for the implemented actions. 
 
 ## Residual risks
 
-- Sandbox isolation is process-level, plus a network namespace when the host allows it. It is weaker than a dedicated VM or gVisor.
+- Container isolation is weaker than a dedicated VM or gVisor. AppArmor profile enforcement depends on the host.
+- Webhook requests without a valid HMAC signature are rejected. Callers must sign the raw body with the secret shown once at publish time.
 - A stolen `NEXUS_ENCRYPTION_KEY` decrypts stored credentials.
 - Self-hosted operators control TLS, backups, and host hardening.
 - Live third-party behavior depends on provider APIs and granted scopes.

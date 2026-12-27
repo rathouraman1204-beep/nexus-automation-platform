@@ -147,7 +147,19 @@ def test_running_app_webhook_ai_structured_approval_final_action(live_api):
     assert published.status_code == 200, published.text
     hook = httpx.get(f"{live_api}/api/workspaces/{workspace_id}/workflows/{workflow_id}/webhook", headers=headers, timeout=10)
     path = hook.json()["url"].rsplit("/", 1)[-1]
-    triggered = httpx.post(f"{live_api}/hooks/{path}", json={"invoice": "INV-9", "vendor": "Northwind"}, timeout=20)
+    import hashlib
+    import hmac
+    import json
+
+    secret = published.json()["webhookSecret"]
+    body = json.dumps({"invoice": "INV-9", "vendor": "Northwind"}).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    triggered = httpx.post(
+        f"{live_api}/hooks/{path}",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Nexus-Signature": signature},
+        timeout=20,
+    )
     assert triggered.status_code == 200, triggered.text
     execution_id = triggered.json()["executionId"]
     waiting = httpx.get(f"{live_api}/api/workspaces/{workspace_id}/executions/{execution_id}", headers=headers, timeout=10)

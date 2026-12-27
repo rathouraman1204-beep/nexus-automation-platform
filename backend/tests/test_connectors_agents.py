@@ -81,7 +81,7 @@ def test_code_sandbox_runs_out_of_process(auth_client):
                 "type": "code.python",
                 "name": "Code",
                 "position": {"x": 200, "y": 0},
-                "parameters": {"code": "output_items = [{'json': {'n': items[0]['json'].get('n', 0) + 1}}]"},
+                "parameters": {"code": "output_items = [{'json': {'n': items[0]['json'].get('n', 0) + 1}}]", "timeoutSeconds": 8},
             },
         ],
         "connections": [{"id": "1", "source": "t", "target": "c"}],

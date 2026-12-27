@@ -287,6 +287,7 @@ class WebhookRegistration(Base):
     workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
     path_token: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     secret_hash: Mapped[str] = mapped_column(String(128))
+    encrypted_secret: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     secret_hint: Mapped[str] = mapped_column(String(16), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -390,6 +391,7 @@ class EventRegistration(Base):
 
 class EventRecord(Base):
     __tablename__ = "event_records"
+    __table_args__ = (UniqueConstraint("registration_id", "idempotency_key"),)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)
@@ -397,6 +399,7 @@ class EventRecord(Base):
     workflow_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workflows.id"), index=True)
     execution_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="received")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 

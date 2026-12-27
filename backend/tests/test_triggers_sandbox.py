@@ -86,7 +86,8 @@ def test_event_trigger_persists_and_runs(auth_client):
 
 def test_sandbox_blocks_network_and_file_escape():
     caps = isolation_capabilities()
-    assert caps["subprocess"] is True
+    assert caps["subprocessFallback"] is False
+    assert caps["containerRuntime"] in {"podman", "docker"}
     try:
         run_python("import socket\noutput_items = items", [{"json": {}}], timeout=3)
         raise AssertionError("socket import should be blocked")
@@ -97,5 +98,10 @@ def test_sandbox_blocks_network_and_file_escape():
         raise AssertionError("file escape should be blocked")
     except SandboxError:
         pass
-    result = run_python("output_items = [{'json': {'ok': True}}]", [{"json": {}}], timeout=3)
+    result = run_python("output_items = [{'json': {'ok': True}}]", [{"json": {}}], timeout=8)
     assert result[0]["json"]["ok"] is True
+    caps = isolation_capabilities()
+    assert caps["subprocessFallback"] is False
+    assert caps["containerRuntime"] in {"podman", "docker"}
+    assert caps["networkDisabled"] is True
+

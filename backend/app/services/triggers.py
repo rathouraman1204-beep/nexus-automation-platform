@@ -37,6 +37,8 @@ def _extract_items(payload: Any, items_path: str) -> list[dict[str, Any]]:
 
 
 def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
+    locked = db.query(PollJob).filter(PollJob.id == job.id).with_for_update().one()
+    job = locked
     settings = get_settings()
     assert_safe_url(job.url, allow_mock=settings.nexus_allow_mock_integrations)
     with httpx.Client(timeout=15, follow_redirects=False) as client:
@@ -72,22 +74,45 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
             )
             db.add(execution)
             db.flush()
-            enqueue({"type": "workflow", "execution_id": str(execution.id)})
-            if settings.nexus_inline_worker:
-                from app.engine.runtime import execute_workflow
-
-                execute_workflow(db, execution.id)
             started.append(str(execution.id))
     return {"newItems": len(fresh), "executions": started, "cursorSize": len(job.cursor.get("seen") or [])}
 
 
-def accept_event(db: Session, registration: EventRegistration, payload: dict[str, Any]) -> EventRecord:
+def dispatch_executions(db: Session, execution_ids: list[str]) -> None:
+    settings = get_settings()
+    for execution_id in execution_ids:
+        queued = enqueue({"type": "workflow", "execution_id": execution_id})
+        if settings.nexus_inline_worker or not queued:
+            from uuid import UUID
+
+            from app.engine.runtime import execute_workflow
+
+            execute_workflow(db, UUID(execution_id))
+
+
+def accept_event(
+    db: Session,
+    registration: EventRegistration,
+    payload: dict[str, Any],
+    idempotency_key: str | None = None,
+) -> EventRecord:
+    if idempotency_key:
+        existing = (
+            db.query(EventRecord)
+            .filter(EventRecord.registration_id == registration.id, EventRecord.idempotency_key == idempotency_key)
+            .one_or_none()
+        )
+        if existing is not None:
+            existing.duplicate = True
+            return existing
+
     workflow = db.get(Workflow, registration.workflow_id)
     record = EventRecord(
         workspace_id=registration.workspace_id,
         registration_id=registration.id,
         workflow_id=registration.workflow_id,
         payload=payload,
+        idempotency_key=idempotency_key,
         status="received",
     )
     db.add(record)
@@ -107,11 +132,4 @@ def accept_event(db: Session, registration: EventRegistration, payload: dict[str
     db.flush()
     record.execution_id = execution.id
     record.status = "accepted"
-    enqueue({"type": "workflow", "execution_id": str(execution.id)})
-    if get_settings().nexus_inline_worker:
-        from app.engine.runtime import execute_workflow
-
-        execute_workflow(db, execution.id)
-        db.refresh(execution)
-        record.status = execution.status
     return record

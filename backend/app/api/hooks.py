@@ -1,15 +1,27 @@
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
 from app.models import EventRegistration, WebhookRegistration, Workflow, WorkflowExecution
-from app.services.triggers import accept_event
 from app.queue import enqueue
 from app.rate_limit import enforce_rate_limit
-from app.security import hash_secret, verify_hmac
+from app.security import decrypt_payload, verify_hmac
+from app.services.triggers import accept_event
 
 router = APIRouter(tags=["hooks"])
+
+
+def _webhook_secret(hook: WebhookRegistration) -> str:
+    if not hook.encrypted_secret:
+        raise HTTPException(status_code=401, detail="Webhook secret is not available for verification")
+    payload = decrypt_payload(hook.encrypted_secret)
+    secret = payload.get("secret")
+    if not secret:
+        raise HTTPException(status_code=401, detail="Webhook secret is not available for verification")
+    return str(secret)
 
 
 @router.post("/hooks/{path_token}")
@@ -21,22 +33,19 @@ async def receive_hook(path_token: str, request: Request, db: Session = Depends(
     hook = db.query(WebhookRegistration).filter(WebhookRegistration.path_token == path_token, WebhookRegistration.is_active.is_(True)).one_or_none()
     if hook is None:
         raise HTTPException(status_code=404, detail="Webhook not found")
+
     signature = request.headers.get("x-nexus-signature") or request.headers.get("x-hub-signature-256")
-    secret = request.headers.get("x-nexus-secret")
-    if get_settings().is_production and not signature and not secret:
+    if not signature:
         raise HTTPException(status_code=401, detail="Webhook signature required")
-    if secret and hash_secret(secret) != hook.secret_hash:
-        raise HTTPException(status_code=401, detail="Invalid webhook secret")
-    if signature and secret is None:
-        # Signature verification requires the raw secret. Production callers send x-nexus-secret
-        # or a pre-shared signature computed with that secret. Without the raw secret we
-        # accept a matching secret header only.
-        pass
+    secret = _webhook_secret(hook)
+    if not verify_hmac(secret, body, signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
     workflow = db.get(Workflow, hook.workflow_id)
     if workflow is None or workflow.published_version_id is None:
         raise HTTPException(status_code=400, detail="Workflow is not published")
     try:
-        payload = await request.json()
+        payload = json.loads(body.decode() or "{}")
     except Exception:
         payload = {"raw": body.decode(errors="replace")}
     execution = WorkflowExecution(
@@ -72,11 +81,24 @@ async def receive_event(path_token: str, request: Request, db: Session = Depends
     if registration is None:
         raise HTTPException(status_code=404, detail="Event trigger not found")
     try:
-        payload = await request.json()
+        payload = json.loads(body.decode() or "{}")
     except Exception:
         payload = {"raw": body.decode(errors="replace")}
     if not isinstance(payload, dict):
         payload = {"value": payload}
-    record = accept_event(db, registration, payload)
+    idempotency_key = request.headers.get("idempotency-key") or (str(payload.get("id")) if payload.get("id") else None)
+    record = accept_event(db, registration, payload, idempotency_key=idempotency_key)
     db.commit()
-    return {"eventId": str(record.id), "executionId": str(record.execution_id) if record.execution_id else None, "status": record.status}
+    if record.execution_id and record.status == "accepted" and not getattr(record, "duplicate", False):
+        queued = enqueue({"type": "workflow", "execution_id": str(record.execution_id)})
+        if get_settings().nexus_inline_worker or not queued:
+            from app.engine.runtime import execute_workflow
+
+            execute_workflow(db, record.execution_id)
+            db.refresh(record)
+    return {
+        "eventId": str(record.id),
+        "executionId": str(record.execution_id) if record.execution_id else None,
+        "status": record.status,
+        "duplicate": bool(getattr(record, "duplicate", False)),
+    }

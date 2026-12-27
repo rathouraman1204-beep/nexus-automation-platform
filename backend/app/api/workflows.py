@@ -11,7 +11,7 @@ from app.deps import get_current_user, get_membership
 from app.engine.validator import WorkflowValidationError, validate_workflow
 from app.models import EventRegistration, PollJob, ScheduledJob, User, WebhookRegistration, Workflow, WorkflowExecution, WorkflowVersion
 from app.queue import enqueue
-from app.security import hash_secret
+from app.security import encrypt_payload, hash_secret
 from app.services.audit import write_audit
 from app.services.workflow_builder import generate_workflow
 from app.services.workflows import create_workflow, save_draft
@@ -144,6 +144,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
                 workflow_id=workflow.id,
                 path_token=secrets.token_urlsafe(18),
                 secret_hash=hash_secret(secret),
+                encrypted_secret=encrypt_payload({"secret": secret}),
                 secret_hint=secret[-4:],
                 is_active=True,
             )
@@ -253,14 +254,20 @@ def poll_now(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_cur
         raise HTTPException(status_code=404, detail="No active polling trigger")
     from app.services.triggers import poll_once
 
+    from app.services.triggers import dispatch_executions
+
     results = []
+    pending: list[str] = []
     for job in jobs:
         try:
-            results.append(poll_once(db, job))
+            result = poll_once(db, job)
+            pending.extend(result.get("executions") or [])
+            results.append(result)
         except Exception as exc:
             job.last_error = str(exc)
             results.append({"error": str(exc)})
     db.commit()
+    dispatch_executions(db, pending)
     return {"results": results}
 
 
