@@ -46,6 +46,7 @@ psycopg is used as an installed library under LGPL-3.0. NEXUS does not modify ps
 | @xyflow/react | MIT |
 | Zustand | MIT |
 | Monaco Editor / @monaco-editor/react | MIT |
+| DOMPurify (override for Monaco) | Apache-2.0 OR MPL-2.0 |
 | React Router | MIT |
 | Lucide React | ISC |
 | Vitest | MIT |

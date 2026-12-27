@@ -135,9 +135,20 @@ async def notion_page(request: Request, authorization: str | None = Header(defau
     return {"id": "page-1", "payload": await request.json()}
 
 
+_poll_counter = {"value": 0}
+
+
 @app.get("/generic/health")
 def generic_health():
     return {"ok": True}
+
+
+@app.get("/generic/poll")
+def generic_poll():
+    _poll_counter["value"] += 1
+    current = _poll_counter["value"]
+    items = [{"id": f"evt-{index}", "value": index} for index in range(1, current + 1)]
+    return {"items": items, "mock": True}
 
 
 @app.api_route("/generic/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

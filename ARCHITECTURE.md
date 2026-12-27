@@ -190,7 +190,7 @@ If no model provider is configured, the builder uses a catalog-grounded planner 
 
 Jobs are stored in Redis lists with a processing lock. If Redis is unavailable at boot in development, the API can run an inline worker, but production Compose always runs Redis and a dedicated worker.
 
-The scheduler polls `scheduled_jobs` for due rows, enqueues executions, and writes the next run time. Webhook registrations map a public path and secret to a published workflow.
+The scheduler polls `scheduled_jobs` for due rows, enqueues executions, and writes the next run time. Webhook registrations map a public path and secret to a published workflow. Polling triggers store a durable cursor in `poll_jobs` and start a run only for unseen item ids. Event triggers persist each inbound payload in `event_records` before starting the published workflow.
 
 ## Data isolation
 

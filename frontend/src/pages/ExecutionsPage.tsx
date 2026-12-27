@@ -5,6 +5,10 @@ import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components
 
 type Execution = { id: string; workflowName: string; status: string; triggerType: string; durationSeconds: number | null; createdAt: string };
 
+function formatCreated(value: string) {
+  return new Date(value).toLocaleString();
+}
+
 export function ExecutionsPage() {
   const workspaceId = getWorkspaceId();
   const [items, setItems] = useState<Execution[] | null>(null);
@@ -37,22 +41,36 @@ export function ExecutionsPage() {
         <button className="btn" onClick={() => void load()}>Filter</button>
       </div>
       {items.length === 0 ? <EmptyState title="No executions" body="Run a workflow to see history here." /> : (
-        <div className="card table-wrap">
-          <table className="table">
-            <thead><tr><th>Workflow</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Created</th></tr></thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td><Link to={`/executions/${item.id}`}>{item.workflowName || item.id.slice(0, 8)}</Link></td>
-                  <td>{item.triggerType}</td>
-                  <td><StatusBadge status={item.status} /></td>
-                  <td>{item.durationSeconds == null ? "—" : `${item.durationSeconds.toFixed(2)}s`}</td>
-                  <td>{new Date(item.createdAt).toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="execution-cards">
+            {items.map((item) => (
+              <Link className="card execution-card" key={item.id} to={`/executions/${item.id}`}>
+                <div className="spread">
+                  <strong>{item.workflowName || item.id.slice(0, 8)}</strong>
+                  <StatusBadge status={item.status} />
+                </div>
+                <p className="muted">{item.triggerType} · {item.durationSeconds == null ? "—" : `${item.durationSeconds.toFixed(2)}s`}</p>
+                <p>Created {formatCreated(item.createdAt)}</p>
+              </Link>
+            ))}
+          </div>
+          <div className="card table-wrap execution-table">
+            <table className="table">
+              <thead><tr><th>Workflow</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Created</th></tr></thead>
+              <tbody>
+                {items.map((item) => (
+                  <tr key={item.id}>
+                    <td><Link to={`/executions/${item.id}`}>{item.workflowName || item.id.slice(0, 8)}</Link></td>
+                    <td>{item.triggerType}</td>
+                    <td><StatusBadge status={item.status} /></td>
+                    <td>{item.durationSeconds == null ? "—" : `${item.durationSeconds.toFixed(2)}s`}</td>
+                    <td>{formatCreated(item.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

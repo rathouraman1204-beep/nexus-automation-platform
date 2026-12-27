@@ -10,6 +10,9 @@
     "preview": "vite preview",
     "test": "vitest run"
   },
+  "overrides": {
+    "dompurify": "3.5.2"
+  },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
     "@xyflow/react": "^13.1.0",
