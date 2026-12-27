@@ -4,11 +4,14 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import get_settings
-from app.db import utcnow
+from app.db import new_id, utcnow
 from app.models import EventRecord, EventRegistration, PollJob, Workflow, WorkflowExecution
 from app.queue import enqueue
 from app.security import assert_safe_url
@@ -100,6 +103,59 @@ def dispatch_executions(db: Session, execution_ids: list[str]) -> None:
             execute_workflow(db, UUID(execution_id))
 
 
+def _event_by_idempotency_key(db: Session, registration_id, idempotency_key: str) -> EventRecord | None:
+    return (
+        db.query(EventRecord)
+        .filter(
+            EventRecord.registration_id == registration_id,
+            EventRecord.idempotency_key == idempotency_key,
+        )
+        .populate_existing()
+        .one_or_none()
+    )
+
+
+def _mark_duplicate(record: EventRecord) -> EventRecord:
+    record.duplicate = True
+    return record
+
+
+def _claim_event_record(db: Session, record: EventRecord) -> EventRecord | None:
+    """Insert the event row. Return None when this idempotency key is already stored."""
+    values = {
+        "id": record.id,
+        "workspace_id": record.workspace_id,
+        "registration_id": record.registration_id,
+        "workflow_id": record.workflow_id,
+        "execution_id": record.execution_id,
+        "payload": record.payload,
+        "idempotency_key": record.idempotency_key,
+        "status": record.status,
+        "created_at": record.created_at or utcnow(),
+    }
+    dialect = db.get_bind().dialect.name
+    if record.idempotency_key and dialect in {"postgresql", "sqlite"}:
+        insert = postgresql_insert if dialect == "postgresql" else sqlite_insert
+        statement = (
+            insert(EventRecord)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["registration_id", "idempotency_key"])
+        )
+        db.execute(statement)
+        db.flush()
+        return db.get(EventRecord, record.id)
+
+    db.add(record)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        if record.idempotency_key and _event_by_idempotency_key(db, record.registration_id, record.idempotency_key):
+            return None
+        raise
+    return record
+
+
 def accept_event(
     db: Session,
     registration: EventRegistration,
@@ -107,26 +163,31 @@ def accept_event(
     idempotency_key: str | None = None,
 ) -> EventRecord:
     if idempotency_key:
-        existing = (
-            db.query(EventRecord)
-            .filter(EventRecord.registration_id == registration.id, EventRecord.idempotency_key == idempotency_key)
-            .one_or_none()
-        )
+        existing = _event_by_idempotency_key(db, registration.id, idempotency_key)
         if existing is not None:
-            existing.duplicate = True
-            return existing
+            return _mark_duplicate(existing)
 
     workflow = db.get(Workflow, registration.workflow_id)
     record = EventRecord(
+        id=new_id(),
         workspace_id=registration.workspace_id,
         registration_id=registration.id,
         workflow_id=registration.workflow_id,
         payload=payload,
         idempotency_key=idempotency_key,
         status="received",
+        created_at=utcnow(),
     )
-    db.add(record)
-    db.flush()
+    stored = _claim_event_record(db, record)
+    if stored is None:
+        if not idempotency_key:
+            raise RuntimeError("Event insert conflicted without an idempotency key")
+        existing = _event_by_idempotency_key(db, registration.id, idempotency_key)
+        if existing is None:
+            raise RuntimeError("Event idempotency conflict did not leave a stored event")
+        return _mark_duplicate(existing)
+
+    record = stored
     if workflow is None or workflow.published_version_id is None:
         record.status = "rejected"
         return record

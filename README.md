@@ -122,7 +122,7 @@ cd ../frontend
 npm test
 ```
 
-Backend tests use PostgreSQL database `nexus_test` when `NEXUS_TEST_DATABASE_URL` is set, otherwise a local SQLite file for isolated unit runs. CI uses PostgreSQL and Redis.
+Backend tests use PostgreSQL database `nexus_test` when `NEXUS_TEST_DATABASE_URL` is set, or when `DATABASE_URL` points at a PostgreSQL database whose name ends in `_test`. Otherwise they use a local SQLite file. The application database is never reused. CI sets both URLs to the PostgreSQL test service and runs the concurrent polling and event tests.
 
 ## Required credentials for live integrations
 

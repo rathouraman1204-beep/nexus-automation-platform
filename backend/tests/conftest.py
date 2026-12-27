@@ -1,6 +1,7 @@
 import os
 import threading
 import time
+from urllib.parse import urlparse
 
 import pytest
 import uvicorn
@@ -14,11 +15,30 @@ os.environ["NEXUS_ALLOW_MOCK_INTEGRATIONS"] = "true"
 os.environ["NEXUS_MOCK_INTEGRATION_URL"] = "http://127.0.0.1:8099"
 os.environ["NEXUS_INLINE_WORKER"] = "true"
 os.environ["NEXUS_PUBLIC_URL"] = "http://localhost:8000"
-# Never reuse a developer DATABASE_URL. Tests own an isolated database.
-if os.environ.get("NEXUS_TEST_DATABASE_URL"):
-    os.environ["DATABASE_URL"] = os.environ["NEXUS_TEST_DATABASE_URL"]
-else:
-    os.environ["DATABASE_URL"] = "sqlite+pysqlite:///./nexus_test.sqlite3"
+
+
+def _database_name(url: str) -> str:
+    return (urlparse(url).path or "").lstrip("/").split("?")[0]
+
+
+def _isolated_postgres_test_url(url: str) -> bool:
+    return url.startswith("postgresql") and _database_name(url).endswith("_test")
+
+
+def resolve_test_database_url() -> str:
+    """Use an isolated test database. Never reuse the application database."""
+    explicit = os.environ.get("NEXUS_TEST_DATABASE_URL")
+    if explicit:
+        return explicit
+    configured = os.environ.get("DATABASE_URL", "")
+    # CI supplies DATABASE_URL for the PostgreSQL test service database.
+    if _isolated_postgres_test_url(configured):
+        return configured
+    return "sqlite+pysqlite:///./nexus_test.sqlite3"
+
+
+# Never reuse a developer application DATABASE_URL. Tests own an isolated database.
+os.environ["DATABASE_URL"] = resolve_test_database_url()
 
 from app.config import get_settings
 
@@ -28,6 +48,13 @@ from app import db as db_module
 from app.db import Base, reconfigure_engine
 from app.main import app
 from app.mock_integrations import app as mock_app
+
+
+def pytest_report_header(config):
+    url = os.environ.get("DATABASE_URL", "")
+    dialect = "postgresql" if url.startswith("postgresql") else "sqlite"
+    name = _database_name(url) if dialect == "postgresql" else "sqlite"
+    return f"nexus test database: dialect={dialect} name={name}"
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -46,7 +73,7 @@ def mock_server():
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    configured = os.environ.get("NEXUS_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL", "")
+    configured = resolve_test_database_url()
     if configured.startswith("postgresql"):
         url = configured
     else:

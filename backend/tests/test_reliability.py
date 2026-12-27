@@ -5,9 +5,14 @@ from uuid import UUID
 import pytest
 
 from app.db import SessionLocal
-from app.models import EventRecord, PollJob, WorkflowExecution
+from app.models import EventRecord, EventRegistration, PollJob, WorkflowExecution
 from app.queue import dequeue
+from app.services.triggers import accept_event
 from app.worker import process_job, recover_unfinished_executions
+
+
+def _postgres_configured() -> bool:
+    return os.environ.get("DATABASE_URL", "").startswith("postgresql")
 
 
 def _publish(auth_client, name, definition):
@@ -180,7 +185,7 @@ def test_poll_failure_does_not_advance_cursor_and_later_recovers(auth_client):
 
 
 @pytest.mark.skipif(
-    not (os.environ.get("NEXUS_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL", "")).startswith("postgresql"),
+    not _postgres_configured(),
     reason="Concurrent polling lock test requires PostgreSQL",
 )
 def test_concurrent_polling_on_postgres_does_not_duplicate_items(auth_client):
@@ -216,5 +221,78 @@ def test_concurrent_polling_on_postgres_does_not_duplicate_items(auth_client):
     try:
         runs = db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).all()
         assert len(runs) == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.skipif(
+    not _postgres_configured(),
+    reason="Concurrent event idempotency test requires PostgreSQL",
+)
+def test_concurrent_event_idempotency_on_postgres_returns_original_execution(auth_client):
+    workflow_id = _publish(auth_client, "Event concurrent", _event_definition())
+    info = auth_client.get(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/triggers")
+    token = info.json()["event"]["url"].rsplit("/", 1)[-1]
+    db = SessionLocal()
+    try:
+        registration_id = db.query(EventRegistration).filter(EventRegistration.path_token == token).one().id
+    finally:
+        db.close()
+
+    barrier = threading.Barrier(4)
+    results = []
+    errors = []
+
+    def accept_once():
+        session = SessionLocal()
+        try:
+            registration = session.get(EventRegistration, registration_id)
+            barrier.wait(timeout=10)
+            record = accept_event(
+                session,
+                registration,
+                {"id": "evt-concurrent", "value": 1},
+                idempotency_key="evt-concurrent",
+            )
+            session.commit()
+            results.append(
+                {
+                    "eventId": str(record.id),
+                    "executionId": str(record.execution_id) if record.execution_id else None,
+                    "status": record.status,
+                    "duplicate": bool(getattr(record, "duplicate", False)),
+                }
+            )
+        except Exception as exc:
+            session.rollback()
+            errors.append(exc)
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=accept_once) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 4
+    execution_ids = {item["executionId"] for item in results}
+    event_ids = {item["eventId"] for item in results}
+    assert None not in execution_ids
+    assert len(execution_ids) == 1
+    assert len(event_ids) == 1
+    assert sum(1 for item in results if item["duplicate"] is False) == 1
+    assert sum(1 for item in results if item["duplicate"] is True) == 3
+    assert all(item["status"] == "accepted" for item in results)
+
+    db = SessionLocal()
+    try:
+        events = db.query(EventRecord).filter(EventRecord.idempotency_key == "evt-concurrent").all()
+        runs = db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).all()
+        assert len(events) == 1
+        assert len(runs) == 1
+        assert str(events[0].execution_id) == next(iter(execution_ids))
+        assert str(runs[0].id) == next(iter(execution_ids))
     finally:
         db.close()
