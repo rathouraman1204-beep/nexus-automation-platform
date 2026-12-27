@@ -1,0 +1,32 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_db
+from app.nodes.registry import catalog
+from app.queue import redis_ok
+
+router = APIRouter(tags=["system"])
+
+
+@router.get("/health")
+def health(db: Session = Depends(get_db)):
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    settings = get_settings()
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": db_ok,
+        "redis": redis_ok(),
+        "environment": settings.nexus_env,
+        "mockIntegrations": settings.nexus_allow_mock_integrations,
+    }
+
+
+@router.get("/nodes")
+def nodes():
+    return catalog()

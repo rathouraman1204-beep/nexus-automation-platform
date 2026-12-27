@@ -1,0 +1,270 @@
+import secrets
+from uuid import UUID
+
+from croniter import croniter
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.db import get_db, utcnow
+from app.deps import get_current_user, get_membership
+from app.engine.validator import WorkflowValidationError, validate_workflow
+from app.models import ScheduledJob, User, WebhookRegistration, Workflow, WorkflowExecution, WorkflowVersion
+from app.queue import enqueue
+from app.security import hash_secret
+from app.services.audit import write_audit
+from app.services.workflow_builder import generate_workflow
+from app.services.workflows import create_workflow, save_draft
+
+router = APIRouter(tags=["workflows"])
+
+
+class WorkflowCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    definition: dict | None = None
+
+
+class WorkflowSave(BaseModel):
+    definition: dict
+
+
+class GenerateBody(BaseModel):
+    prompt: str = Field(min_length=8)
+    provider: str = "local"
+
+
+class RunBody(BaseModel):
+    input: dict = {}
+    test: bool = False
+
+
+def serialize_workflow(db: Session, workflow: Workflow) -> dict:
+    draft = db.get(WorkflowVersion, workflow.draft_version_id) if workflow.draft_version_id else None
+    published = db.get(WorkflowVersion, workflow.published_version_id) if workflow.published_version_id else None
+    return {
+        "id": str(workflow.id),
+        "name": workflow.name,
+        "description": workflow.description,
+        "status": workflow.status,
+        "draftVersionId": str(workflow.draft_version_id) if workflow.draft_version_id else None,
+        "publishedVersionId": str(workflow.published_version_id) if workflow.published_version_id else None,
+        "definition": draft.definition if draft else None,
+        "publishedDefinition": published.definition if published else None,
+        "updatedAt": workflow.updated_at.isoformat(),
+        "createdAt": workflow.created_at.isoformat(),
+    }
+
+
+def _dispatch(db: Session, execution: WorkflowExecution) -> None:
+    queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})
+    from app.config import get_settings
+
+    if get_settings().nexus_inline_worker or not queued:
+        from app.engine.runtime import execute_workflow
+
+        execute_workflow(db, execution.id)
+
+
+@router.get("/workspaces/{workspace_id}/workflows")
+def list_workflows(workspace_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db)
+    rows = db.query(Workflow).filter(Workflow.workspace_id == workspace_id, Workflow.status != "archived").order_by(Workflow.updated_at.desc()).all()
+    return [serialize_workflow(db, row) for row in rows]
+
+
+@router.post("/workspaces/{workspace_id}/workflows")
+def create(workspace_id: UUID, body: WorkflowCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    try:
+        workflow = create_workflow(db, workspace_id=workspace_id, user_id=user.id, name=body.name, description=body.description, definition=body.definition)
+    except (WorkflowValidationError, Exception) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.commit()
+    return serialize_workflow(db, workflow)
+
+
+@router.get("/workspaces/{workspace_id}/workflows/{workflow_id}")
+def get_workflow(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db)
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return serialize_workflow(db, workflow)
+
+
+@router.put("/workspaces/{workspace_id}/workflows/{workflow_id}")
+def save(workspace_id: UUID, workflow_id: UUID, body: WorkflowSave, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    try:
+        save_draft(db, workflow, user.id, body.definition)
+    except (WorkflowValidationError, Exception) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.commit()
+    return serialize_workflow(db, workflow)
+
+
+@router.post("/workspaces/{workspace_id}/workflows/{workflow_id}/publish")
+def publish(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    draft = db.get(WorkflowVersion, workflow.draft_version_id)
+    if draft is None:
+        raise HTTPException(status_code=400, detail="No draft to publish")
+    validate_workflow(draft.definition)
+    workflow.published_version_id = draft.id
+    workflow.status = "published"
+    _sync_triggers(db, workflow, draft.definition)
+    write_audit(db, action="workflow.publish", resource_type="workflow", resource_id=str(workflow.id), workspace_id=workspace_id, actor_user_id=user.id)
+    db.commit()
+    payload = serialize_workflow(db, workflow)
+    if db.info.get("webhook_secret"):
+        payload["webhookSecret"] = db.info.pop("webhook_secret")
+        payload["webhookSecretNotice"] = "Store this secret now. NEXUS keeps only a hash."
+    return payload
+
+
+def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
+    nodes = definition.get("nodes") or []
+    has_webhook = any(node.get("type") == "trigger.webhook" for node in nodes)
+    schedule_nodes = [node for node in nodes if node.get("type") == "trigger.schedule"]
+    existing_hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow.id).one_or_none()
+    if has_webhook and existing_hook is None:
+        secret = secrets.token_urlsafe(24)
+        db.add(
+            WebhookRegistration(
+                workspace_id=workflow.workspace_id,
+                workflow_id=workflow.id,
+                path_token=secrets.token_urlsafe(18),
+                secret_hash=hash_secret(secret),
+                secret_hint=secret[-4:],
+                is_active=True,
+            )
+        )
+        workflow.description = workflow.description  # keep
+        db.flush()
+        # Store plaintext secret only in the response path via a side table? We keep hash.
+        # The publish response includes a freshly generated secret only at creation time.
+        db.info["webhook_secret"] = secret
+    elif not has_webhook and existing_hook:
+        existing_hook.is_active = False
+
+    db.query(ScheduledJob).filter(ScheduledJob.workflow_id == workflow.id).delete()
+    for node in schedule_nodes:
+        cron = (node.get("parameters") or {}).get("cron") or "0 * * * *"
+        if not croniter.is_valid(cron):
+            raise HTTPException(status_code=400, detail="Invalid cron expression")
+        nxt = croniter(cron, utcnow()).get_next(type(utcnow()))
+        db.add(
+            ScheduledJob(
+                workspace_id=workflow.workspace_id,
+                workflow_id=workflow.id,
+                cron=cron,
+                timezone=(definition.get("settings") or {}).get("timezone", "UTC"),
+                next_run_at=nxt,
+                is_active=True,
+            )
+        )
+
+
+@router.post("/workspaces/{workspace_id}/workflows/{workflow_id}/run")
+def run(workspace_id: UUID, workflow_id: UUID, body: RunBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    version_id = workflow.draft_version_id if body.test or workflow.published_version_id is None else workflow.published_version_id
+    if version_id is None:
+        raise HTTPException(status_code=400, detail="Workflow has no version")
+    execution = WorkflowExecution(
+        workspace_id=workspace_id,
+        workflow_id=workflow.id,
+        workflow_version_id=version_id,
+        trigger_type="test" if body.test else "manual",
+        status="queued",
+        input=body.input or {},
+    )
+    db.add(execution)
+    db.commit()
+    _dispatch(db, execution)
+    db.refresh(execution)
+    return {"id": str(execution.id), "status": execution.status, "output": execution.output, "error": execution.error}
+
+
+@router.get("/workspaces/{workspace_id}/workflows/{workflow_id}/export")
+def export_workflow(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db)
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    draft = db.get(WorkflowVersion, workflow.draft_version_id)
+    return draft.definition
+
+
+@router.post("/workspaces/{workspace_id}/workflows/import")
+def import_workflow(workspace_id: UUID, body: WorkflowSave, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    definition = body.definition
+    try:
+        validate_workflow(definition)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    workflow = create_workflow(
+        db,
+        workspace_id=workspace_id,
+        user_id=user.id,
+        name=definition.get("name") or "Imported workflow",
+        definition=definition,
+    )
+    db.commit()
+    return serialize_workflow(db, workflow)
+
+
+@router.post("/workspaces/{workspace_id}/workflows/generate")
+def generate(workspace_id: UUID, body: GenerateBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    result = generate_workflow(body.prompt, body.provider)
+    workflow = create_workflow(
+        db,
+        workspace_id=workspace_id,
+        user_id=user.id,
+        name=result["definition"].get("name") or "Generated workflow",
+        description=body.prompt,
+        definition=result["definition"],
+    )
+    db.commit()
+    result["workflow"] = serialize_workflow(db, workflow)
+    result["activated"] = False
+    return result
+
+
+@router.get("/workspaces/{workspace_id}/workflows/{workflow_id}/webhook")
+def webhook_info(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db)
+    hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow_id, WebhookRegistration.workspace_id == workspace_id).one_or_none()
+    if hook is None:
+        return {"registered": False}
+    from app.config import get_settings
+
+    return {
+        "registered": True,
+        "url": f"{get_settings().nexus_public_url.rstrip('/')}/hooks/{hook.path_token}",
+        "secretHint": hook.secret_hint,
+        "active": hook.is_active,
+    }
+
+
+@router.delete("/workspaces/{workspace_id}/workflows/{workflow_id}")
+def archive(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_membership(workspace_id, user, db, "editor")
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    workflow.status = "archived"
+    db.commit()
+    return {"ok": True}
