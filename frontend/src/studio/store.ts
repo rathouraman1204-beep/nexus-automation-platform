@@ -9,6 +9,7 @@ type StudioState = {
   past: Snapshot[];
   future: Snapshot[];
   clipboard: WorkflowNode[];
+  load: (definition: WorkflowDefinition) => void;
   setDefinition: (definition: WorkflowDefinition, record?: boolean) => void;
   select: (ids: string[]) => void;
   undo: () => void;
@@ -27,6 +28,8 @@ export const useStudio = create<StudioState>((set, get) => ({
   past: [],
   future: [],
   clipboard: [],
+  // Undo history belongs to one workflow, so opening another starts fresh.
+  load: (definition) => set({ definition, selectedIds: [], past: [], future: [] }),
   setDefinition: (definition, record = true) => {
     const current = get().definition;
     set({

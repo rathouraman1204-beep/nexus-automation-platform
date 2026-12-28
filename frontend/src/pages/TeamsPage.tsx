@@ -14,6 +14,7 @@ export function TeamsPage() {
   const [task, setTask] = useState("Prepare a short operations brief");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
 
   async function load() {
     if (!workspaceId) return;
@@ -40,17 +41,28 @@ export function TeamsPage() {
   async function createTeam(event: FormEvent) {
     event.preventDefault();
     if (!workspaceId) return;
-    await api(`/api/workspaces/${workspaceId}/teams`, { method: "POST", body: JSON.stringify({ name, members }) });
-    await load();
+    setActionError("");
+    try {
+      const assigned = Object.fromEntries(Object.entries(members).filter(([, id]) => id));
+      await api(`/api/workspaces/${workspaceId}/teams`, { method: "POST", body: JSON.stringify({ name, members: assigned }) });
+      await load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Team could not be created");
+    }
   }
 
   async function run(teamId: string) {
     if (!workspaceId) return;
-    const execution = await api<{ status: string; output: unknown; error?: string }>(`/api/workspaces/${workspaceId}/teams/${teamId}/run`, {
-      method: "POST",
-      body: JSON.stringify({ message: task }),
-    });
-    setResult(JSON.stringify(execution, null, 2));
+    setActionError("");
+    try {
+      const execution = await api<{ status: string; output: unknown; error?: string }>(`/api/workspaces/${workspaceId}/teams/${teamId}/run`, {
+        method: "POST",
+        body: JSON.stringify({ message: task }),
+      });
+      setResult(JSON.stringify(execution, null, 2));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Team run failed");
+    }
   }
 
   if (error) return <ErrorState message={error} />;
@@ -72,6 +84,7 @@ export function TeamsPage() {
               </select>
             </label>
           ))}
+          {actionError && <p className="badge bad" role="alert">{actionError}</p>}
           <button className="btn primary">Create team</button>
         </form>
       </div>
