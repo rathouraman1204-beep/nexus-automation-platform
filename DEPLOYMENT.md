@@ -1,21 +1,15 @@
 # NEXUS preview and authentication deployment
 
-This document covers the hosted preview path. It does not claim that the FastAPI backend is deployed.
+This document covers the frontend on Vercel, the API and worker on Render or your own servers, and Supabase for sign-in and PostgreSQL. It does not claim that the FastAPI backend is deployed.
 
 ## Database layout
 
 NEXUS stores all application data in one PostgreSQL database, the one named by `DATABASE_URL`. For a Supabase-hosted deployment that database is the Supabase project's PostgreSQL database.
 
-1. Run the Alembic migrations against that database:
+Two sets of changes build the schema. For Supabase, apply both with the single command in [Migration procedure](#migration-procedure). Do not run them separately.
 
-   ```bash
-   cd backend
-   DATABASE_URL=postgresql+psycopg://... alembic upgrade head
-   ```
-
-   Revision `e7b3d2c19a40` adds `profiles`, creates the restricted `nexus_rls` role, and enables row-level security on every NEXUS table. The migration role needs `CREATEROLE`.
-
-2. Apply `supabase/migrations/20261227181000_nexus_schema_rls.sql` to the same database with the Supabase CLI or SQL editor. It adds the `auth.users` provisioning trigger and read-only client policies on top of the Alembic tables.
+- The Alembic revisions in `backend/alembic` create the tables. Revision `e7b3d2c19a40` adds `profiles`, creates the restricted `nexus_rls` role, and enables row-level security on every NEXUS table.
+- `supabase/migrations/20261227181000_nexus_schema_rls.sql` adds the `auth.users` provisioning trigger and removes all table access from the Supabase `anon` and `authenticated` roles. The browser uses Supabase only for sign-in.
 
 FastAPI connects as the schema owner and switches each authenticated request to `nexus_rls`. Workspace data is visible only for the workspace selected by that request, and only while the signed-in user is a member. Webhooks, events, and worker executions are limited to the workspace that owns the trigger or execution.
 
@@ -29,20 +23,20 @@ Vercel project settings already used by this repository:
 - Build: `npm run build`
 - Output: `dist`
 
-Set these Preview environment variables and redeploy. They are public frontend values:
+Set these environment variables and redeploy. They are public frontend values. Vercel keeps Preview and Production values separately, so set them for **both** environments. Merging to `main` redeploys Production, and without them that site shows the unconfigured sign-in state:
 
 ```
 VITE_SUPABASE_URL=https://pbrjolwhmtccbmtgskmh.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_yOgPu7TrEwA9swEN0Knq1w_VB9TGhi4
 ```
 
-Set this only after the API is actually hosted:
+Set this only after the API is actually hosted, for each environment that should use it:
 
 ```
 VITE_API_BASE_URL=https://your-api.example
 ```
 
-Never add a Supabase service-role key, JWT secret, database password, `NEXUS_SECRET_KEY`, or `NEXUS_ENCRYPTION_KEY` to Vercel frontend environment variables. The build rejects a non-publishable key.
+Never add a Supabase service-role key, JWT secret, database password, `NEXUS_SECRET_KEY`, or `NEXUS_ENCRYPTION_KEY` to Vercel frontend environment variables. The app checks the key when it loads in the browser and disables sign-in if it is not a publishable key. The build does not check it, so a secret key set by mistake would still be published.
 
 `frontend/vercel.json` rewrites client routes to `index.html`.
 
@@ -56,7 +50,7 @@ Required backend environment:
 - `DATABASE_URL` for the PostgreSQL database above
 - `REDIS_URL`
 - `NEXUS_SECRET_KEY` and `NEXUS_ENCRYPTION_KEY`
-- `NEXUS_CORS_ORIGINS` including the Vercel preview origin
+- `NEXUS_CORS_ORIGINS` including every Vercel origin that calls the API, both Preview and Production
 - `NEXUS_PUBLIC_URL` set to the public API origin
 - `NEXUS_ALLOW_MOCK_INTEGRATIONS=false`
 - `NEXUS_INLINE_WORKER=false` with a separate worker process
@@ -77,7 +71,7 @@ FastAPI verifies Supabase JWTs with the project JWKS and checks issuer, audience
 
 ## Auth redirect URLs
 
-In Supabase Auth URL configuration, set the Site URL to the preview origin and allow:
+In Supabase Auth URL configuration, set the Site URL to the main frontend origin. Then allow these URLs for every Preview and Production origin you use:
 
 - `<origin>/auth/callback`
 - `<origin>/reset-password`
@@ -168,7 +162,7 @@ Stored in a `nexus-secrets` environment group that you create in the Render dash
 | --- | --- |
 | `DATABASE_URL` | Session pooler URL with `sslmode=require` |
 | `NEXUS_ENCRYPTION_KEY` | A Fernet key |
-| `NEXUS_CORS_ORIGINS` | Exact Vercel preview origin, for example `https://<preview>.vercel.app` |
+| `NEXUS_CORS_ORIGINS` | Exact Vercel origins, comma-separated, for example `https://<production>.vercel.app,https://<preview>.vercel.app` |
 
 Wired automatically:
 
@@ -218,12 +212,23 @@ Render services cannot run a nested rootless Docker or Podman runtime. The Bluep
 ### After the backend is deployed
 
 1. Copy the API URL from the Render dashboard.
-2. In Vercel, set `VITE_API_BASE_URL` for **Preview** to that URL without a trailing slash.
-3. Set `NEXUS_CORS_ORIGINS` in the `nexus-secrets` group to the exact preview origin, including `https://` and no path. Each distinct preview origin must be listed. Redeploy both services after changing it.
-4. In Supabase Auth URL configuration, allow `<preview-origin>/auth/callback` and `<preview-origin>/reset-password`.
-5. Redeploy the Vercel preview so the new variable is built in.
+2. In Vercel, set `VITE_API_BASE_URL` for **Preview** and **Production** to that URL without a trailing slash.
+3. Set `NEXUS_CORS_ORIGINS` in the `nexus-secrets` group to the exact frontend origins, including `https://` and no path. List every Preview and Production origin. Redeploy both services after changing it.
+4. In Supabase Auth URL configuration, allow `<origin>/auth/callback` and `<origin>/reset-password` for each of those origins.
+5. Redeploy the Vercel Preview and Production deployments so the new variable is built in.
 6. Check API readiness with `curl https://<api>/api/health` and `curl https://<api>/api/ready`. Then check the worker with the steps below.
 7. Check that `curl -i https://<api>/api/auth/me` returns 401 without a token.
+
+### Self-hosted production
+
+The API and worker also run on your own servers. Supabase still provides sign-in and PostgreSQL.
+
+1. Complete the [Migration procedure](#migration-procedure).
+2. Build `backend/Dockerfile` and run it twice with the same environment: once with its default command for the API, and once with `python -m app.worker`. Run `python -m app.deploy verify` in the image first to check the configuration.
+3. Set every variable in [Environment variables](#environment-variables) yourself, including a random `NEXUS_SECRET_KEY` of at least 32 characters. Set `REDIS_URL` to a Redis 7 server on a private network, and `NEXUS_PUBLIC_URL` to the public HTTPS origin of the API.
+4. Leave `NEXUS_CODE_RUNTIME=disabled` unless the worker runs on a host with rootless Podman or Docker.
+5. Build `frontend/Dockerfile` with the `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` build arguments. Its nginx configuration forwards `/api`, `/hooks`, and `/events` to a host named `api` on port 8000.
+6. Terminate TLS at a reverse proxy in front of the web container, and register OAuth redirect URIs as `<NEXUS_PUBLIC_URL>/api/oauth/callback`.
 
 ### Hosted verification checklist
 
@@ -246,4 +251,5 @@ Application flows:
 - [ ] Confirm the dashboard loads without the "NEXUS backend is not connected" message.
 - [ ] Create a workflow, save it, and confirm it persists after reload.
 - [ ] Confirm execution logs and node results appear.
+- [ ] Publish a webhook workflow, copy its secret and URL from the Studio, and confirm a signed request runs it and an unsigned request returns 401.
 - [ ] With a second account, request the first account's workspace and confirm a 404.
