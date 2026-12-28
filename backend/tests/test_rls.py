@@ -8,6 +8,9 @@ from uuid import uuid4
 import psycopg
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from app.rls import bind_workspace
 
 MIGRATION = Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261227181000_nexus_schema_rls.sql"
 
@@ -129,21 +132,34 @@ def test_rls_blocks_cross_user_workflow_and_credential_reads(rls_engine):
             {"ws": str(workspace_a), "payload": b"cipher", "user": str(user_a)},
         )
 
-    with rls_engine.connect() as connection:
-        _as_user(connection, user_a)
-        visible = connection.execute(text("select name from workflows")).scalars().all()
-        assert visible == ["Private A"]
-        with pytest.raises(Exception):
-            connection.execute(text("select encrypted_payload from credentials")).all()
+    readable = {
+        "workflows": "select name from workflows",
+        "credentials": "select encrypted_payload from credentials",
+        "workspaces": "select id from workspaces",
+        "profiles": "select email from profiles",
+    }
+    for user in (user_a, user_b):
+        for statement in readable.values():
+            with rls_engine.connect() as connection:
+                _as_user(connection, user)
+                with pytest.raises(Exception, match="permission denied"):
+                    connection.execute(text(statement))
 
-    with rls_engine.connect() as connection:
-        _as_user(connection, user_b)
-        leaked = connection.execute(text("select name from workflows")).scalars().all()
-        assert leaked == []
-        other_ws = connection.execute(text("select id from workspaces where id = :id"), {"id": str(workspace_a)}).scalars().all()
-        assert other_ws == []
-        profiles = connection.execute(text("select email from profiles")).scalars().all()
-        assert profiles == ["b@example.com"]
+    # RLS still denies every row if someone grants the tables back later.
+    with rls_engine.begin() as connection:
+        for table in readable:
+            connection.execute(text(f"grant select on {table} to authenticated"))
+    for user in (user_a, user_b):
+        with rls_engine.connect() as connection:
+            _as_user(connection, user)
+            for statement in readable.values():
+                assert connection.execute(text(statement)).all() == []
+
+    # The API role sees only the selected workspace of a current member.
+    for user, workspace, expected in ((user_a, workspace_a, ["Private A"]), (user_b, workspace_b, []), (user_b, workspace_a, [])):
+        with Session(rls_engine) as db:
+            bind_workspace(db, user, workspace)
+            assert db.execute(text("select name from workflows")).scalars().all() == expected
 
 
 def test_rls_enabled_on_every_user_data_table(rls_engine):
@@ -204,7 +220,6 @@ def test_supabase_overlay_provisions_into_the_application_tables(rls_engine):
         assert connection.execute(text("select role from workspace_memberships where user_id = :id"), {"id": str(user_id)}).scalar() == "owner"
 
     with rls_engine.begin() as connection:
-        _as_user(connection, user_id)
         connection.execute(text("update profiles set display_name = 'Countess' where id = :id"), {"id": str(user_id)})
     with rls_engine.connect() as connection:
         connection.execute(text("reset role"))
@@ -217,6 +232,10 @@ def test_supabase_overlay_provisions_into_the_application_tables(rls_engine):
         "select * from event_registrations",
         "select * from oauth_states",
         "select * from audit_events",
+        "select * from workflows",
+        "select * from workspaces",
+        "select * from profiles",
+        "update profiles set display_name = 'x'",
         "update workspace_memberships set role = 'owner'",
         "update profiles set email = 'x@example.com'",
         "delete from workflows",
@@ -229,6 +248,42 @@ def test_supabase_overlay_provisions_into_the_application_tables(rls_engine):
     with rls_engine.connect() as connection:
         connection.execute(text("reset role"))
         leaked = connection.execute(text(
-            "select count(*) from information_schema.role_table_grants where grantee = 'anon' and table_schema = 'public'"
+            "select count(*) from information_schema.role_column_grants where grantee in ('anon', 'authenticated') and table_schema = 'public'"
         )).scalar()
         assert leaked == 0
+
+
+def test_supabase_overlay_removes_access_granted_by_its_earlier_version(rls_engine):
+    from app.deploy import database_errors
+
+    with rls_engine.begin() as connection:
+        connection.execute(text("""
+            create function nexus_private.supabase_is_member(target uuid) returns boolean language sql as 'select true';
+            create function nexus_private.supabase_user_id() returns uuid language sql as 'select auth.uid()';
+            create function nexus_private.apply_supabase_grants() returns void language sql as 'grant select on public.workflows to authenticated';
+            grant usage on schema nexus_private to authenticated;
+            grant execute on function nexus_private.supabase_is_member(uuid) to authenticated;
+            grant select on workflows, workspaces, profiles to authenticated;
+            grant update (display_name) on profiles to authenticated;
+            create policy supabase_member_select on workflows for select to authenticated using (nexus_private.supabase_is_member(workspace_id));
+            create policy supabase_profile_select on profiles for select to authenticated using (true);
+            create policy supabase_profile_update on profiles for update to authenticated using (true);
+        """))
+    errors = database_errors(rls_engine)
+    assert {"authenticated can read workflows", "authenticated can write profiles"} <= set(errors)
+
+    _exec(rls_engine.url.set(drivername="postgresql").render_as_string(hide_password=False), MIGRATION.read_text())
+    assert database_errors(rls_engine) == []
+    with rls_engine.connect() as connection:
+        assert connection.execute(text("select count(*) from pg_policies where policyname like 'supabase%'")).scalar() == 0
+        assert connection.execute(text("select has_schema_privilege('authenticated', 'nexus_private', 'usage')")).scalar() is False
+
+
+def test_models_match_the_migrated_schema(rls_engine):
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from app.db import Base
+
+    with rls_engine.connect() as connection:
+        assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []

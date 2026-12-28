@@ -101,7 +101,8 @@ def hash_secret(value: str) -> str:
 def verify_hmac(secret: str, body: bytes, signature: str) -> bool:
     digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     provided = signature.removeprefix("sha256=")
-    return hmac.compare_digest(digest, provided)
+    # compare_digest raises TypeError for non-ASCII text, so compare bytes.
+    return hmac.compare_digest(digest.encode(), provided.encode("utf-8", "surrogatepass"))
 
 
 def redact(value: Any) -> Any:

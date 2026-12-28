@@ -45,6 +45,28 @@ def test_agent_runtime_and_memory(auth_client):
     assert "Local provider response" in chat.json()["output"]["text"]
     paused = auth_client.patch(f"/api/workspaces/{auth_client.workspace_id}/agents/{agent_id}", json={"status": "paused"})
     assert paused.json()["status"] == "paused"
+    blocked = auth_client.post(f"/api/workspaces/{auth_client.workspace_id}/agents/{agent_id}/chat", json={"message": "Hello"})
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == "Agent is paused. Activate it to chat."
+
+
+def test_agent_answers_after_a_tool_result(auth_client, monkeypatch):
+    from app.agents.providers import LocalTestProvider
+
+    base = f"/api/workspaces/{auth_client.workspace_id}/agents"
+    agent = auth_client.post(base, json={"name": "Tools", "tools": ["memory_read"], "max_iterations": 3}).json()
+    seen = []
+    complete = LocalTestProvider.complete
+
+    def recording(self, **kwargs):
+        seen.append([dict(message) for message in kwargs["messages"]])
+        return complete(self, **kwargs)
+
+    monkeypatch.setattr(LocalTestProvider, "complete", recording)
+    chat = auth_client.post(f"{base}/{agent['id']}/chat", json={"message": "Use a tool"}).json()
+    assert chat["status"] == "succeeded", chat
+    # Chat completion APIs reject tool results that do not name their call.
+    assert seen[-1][-1]["tool_call_id"] == seen[-1][-2]["tool_calls"][0]["id"]
 
 
 def test_team_runtime(auth_client):
@@ -67,6 +89,17 @@ def test_team_runtime(auth_client):
     assert run.status_code == 200, run.text
     assert run.json()["status"] == "succeeded", run.json()
     assert run.json()["output"]["hops"] <= 8
+
+
+def test_team_with_default_limits_completes(auth_client):
+    base = f"/api/workspaces/{auth_client.workspace_id}"
+    members = {
+        role: auth_client.post(f"{base}/agents", json={"name": role}).json()["id"]
+        for role in ["supervisor", "research", "analysis", "execution", "verification"]
+    }
+    team = auth_client.post(f"{base}/teams", json={"name": "Defaults", "members": members}).json()
+    run = auth_client.post(f"{base}/teams/{team['id']}/run", json={"message": "Prepare a brief"}).json()
+    assert run["status"] == "succeeded", run
 
 
 def test_code_sandbox_runs_out_of_process(auth_client):

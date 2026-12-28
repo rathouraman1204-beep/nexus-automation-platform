@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections import defaultdict
 from typing import Any
 from uuid import UUID
@@ -27,6 +28,10 @@ from app.security import decrypt_payload, redact
 
 
 class ExecutionCancelled(RuntimeError):
+    pass
+
+
+class ExecutionTimedOut(RuntimeError):
     pass
 
 
@@ -96,11 +101,22 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
     loop_state: dict[str, Any] = {}
     trigger_payload = execution.input or {}
 
+    # Nodes reached from each loop's "loop" output. Edges from them back to the loop close the cycle.
+    loop_bodies = {node.id: _loop_body(node.id, outgoing) for node in workflow.nodes if node.type == "logic.loop"}
+
+    def is_back_edge(connection) -> bool:
+        return connection.source in loop_bodies.get(connection.target, ())
+
+    def is_active_loop(node_id: str) -> bool:
+        return bool((loop_state.get(node_id) or {}).get("active"))
+
     existing_runs = {
         run.node_key: run
         for run in db.query(ExecutionNodeRun).filter(ExecutionNodeRun.execution_id == execution.id, ExecutionNodeRun.workspace_id == execution.workspace_id).all()
     }
-    for run in existing_runs.values():
+    for run in sorted(existing_runs.values(), key=lambda item: item.started_at or item.finished_at or utcnow()):
+        if run.status in {"succeeded", "running"} and (run.output or {}).get("loop"):
+            loop_state[run.node_key] = dict(run.output["loop"])
         if run.status == "succeeded" and run.output:
             outputs[run.node_key] = run.output.get("handles") or {"main": run.output.get("items") or []}
             completed.add(run.node_key)
@@ -110,7 +126,9 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
         for node in workflow.nodes:
             if node.id in completed or node.id in skipped:
                 continue
-            preds = incoming[node.id]
+            preds = [pred for pred in incoming[node.id] if not is_back_edge(pred)]
+            if any(is_active_loop(pred.source) and pred.sourceHandle != "loop" for pred in preds):
+                continue
             if not preds:
                 if node.type.startswith("trigger."):
                     ready.append(node.id)
@@ -121,7 +139,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
         return ready
 
     def gather_input(node_id: str) -> list[dict[str, Any]] | None:
-        preds = incoming[node_id]
+        preds = [pred for pred in incoming[node_id] if not is_back_edge(pred)]
         if not preds:
             return items_from_input(trigger_payload)
         items: list[dict[str, Any]] = []
@@ -142,18 +160,54 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
             return None
         return items
 
+    def advance_loop() -> bool:
+        """After a loop body finishes, let the most recently started loop run again."""
+        loop_id = next((node_id for node_id in reversed(loop_state) if is_active_loop(node_id)), None)
+        if loop_id is None:
+            return False
+        state = loop_state[loop_id]
+        for connection in incoming[loop_id]:
+            if is_back_edge(connection) and connection.source in completed:
+                state["results"].extend((outputs.get(connection.source) or {}).get(connection.sourceHandle) or [])
+        if state["index"] < len(state["items"]):
+            for node_id in loop_bodies[loop_id]:
+                completed.discard(node_id)
+                skipped.discard(node_id)
+                outputs.pop(node_id, None)
+                loop_state.pop(node_id, None)
+                if node_id in existing_runs:
+                    existing_runs[node_id].status = "pending"
+        completed.discard(loop_id)
+        return True
+
+    time_limit = max(1, workflow.settings.timeoutSeconds)
+    deadline = time.monotonic() + time_limit
+
+    def check_interrupt() -> None:
+        """Raise when the user cancelled the run or its time limit passed."""
+        cancelled = db.query(WorkflowExecution.cancel_requested).filter(WorkflowExecution.id == execution.id).scalar()
+        if cancelled:
+            raise ExecutionCancelled("Execution cancelled")
+        if time.monotonic() >= deadline:
+            raise ExecutionTimedOut(f"Execution timed out after {time_limit} seconds")
+
+    run = None
     try:
         safety = 0
-        max_steps = max(50, len(workflow.nodes) * (workflow.settings.maxLoopIterations + 2))
+        iterations = max(
+            [workflow.settings.maxLoopIterations]
+            + [int(node_map[node_id].parameters.get("maxIterations") or 0) for node_id in loop_bodies]
+        )
+        max_steps = max(50, len(workflow.nodes) * (iterations + 2) ** max(1, _loop_depth(loop_bodies)))
         while True:
-            db.refresh(execution)
-            if execution.cancel_requested:
-                raise ExecutionCancelled("Execution cancelled")
+            check_interrupt()
             safety += 1
             if safety > max_steps:
                 raise RuntimeError("Execution exceeded the step limit")
             ready = ready_nodes()
             if not ready:
+                if advance_loop():
+                    continue
                 break
             node_id = ready[0]
             node = node_map[node_id]
@@ -172,6 +226,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
                 run.status = "skipped"
                 run.finished_at = utcnow()
                 db.add(run)
+                existing_runs[node_id] = run
                 db.commit()
                 continue
 
@@ -185,6 +240,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
                 )
                 db.add(run)
                 existing_runs[node_id] = run
+            repeated = run.status == "pending"
             run.status = "running"
             run.started_at = utcnow()
             run.input = {"items": redact(input_items)}
@@ -202,7 +258,8 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
                     .order_by(ApprovalRequest.created_at.desc())
                     .first()
                 )
-                if pending is None:
+                # Each pass of a loop needs its own decision.
+                if pending is None or repeated:
                     approval = ApprovalRequest(
                         workspace_id=execution.workspace_id,
                         execution_id=execution.id,
@@ -289,11 +346,14 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
                             "model_provider": get_provider(provider_name),
                             "approval_decision": approval_decision,
                             "loop_state": loop_state,
+                            "check_interrupt": check_interrupt,
                         },
                     )
                     result = spec.execute(ctx)
                     last_error = None
                     break
+                except (ExecutionCancelled, ExecutionTimedOut):
+                    raise
                 except Exception as exc:
                     last_error = str(exc)
                     _log(db, execution, f"Node attempt {attempt} failed: {last_error}", node_id, "error")
@@ -313,22 +373,14 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
             outputs[node_id] = handles
             run.status = "succeeded"
             run.output = {"items": redact(result.items), "handles": redact(handles)}
+            if node_id in loop_state:
+                run.output["loop"] = redact(loop_state[node_id])
             run.finished_at = utcnow()
             run.error = None
             for message in result.logs:
                 _log(db, execution, message, node_id)
             _log(db, execution, f"Node {node.name} succeeded", node_id)
 
-            if node.type == "logic.loop":
-                state = loop_state.get(node_id) or {}
-                if handles.get("loop"):
-                    completed.discard(node_id)
-                    # Allow the loop body to run again.
-                    for connection in outgoing[node_id]:
-                        if connection.sourceHandle == "loop":
-                            _reset_downstream(connection.target, outgoing, completed, skipped, outputs)
-                    db.commit()
-                    continue
             completed.add(node_id)
             db.commit()
 
@@ -343,12 +395,19 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
         db.commit()
         return execution
     except ExecutionCancelled:
+        if run is not None and run.status == "running":
+            run.status = "cancelled"
+            run.finished_at = utcnow()
         execution.status = "cancelled"
         execution.finished_at = utcnow()
         _log(db, execution, "Execution cancelled", level="warning")
         db.commit()
         return execution
     except Exception as exc:
+        if run is not None and run.status == "running":
+            run.status = "failed"
+            run.error = str(exc)
+            run.finished_at = utcnow()
         execution.status = "failed"
         execution.error = str(exc)
         execution.finished_at = utcnow()
@@ -357,16 +416,20 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
         return execution
 
 
-def _reset_downstream(start: str, outgoing: dict, completed: set, skipped: set, outputs: dict) -> None:
-    stack = [start]
-    seen = set()
+def _loop_body(loop_id: str, outgoing: dict) -> set[str]:
+    """Nodes that run once per loop pass."""
+    stack = [connection.target for connection in outgoing[loop_id] if connection.sourceHandle == "loop"]
+    seen: set[str] = set()
     while stack:
         current = stack.pop()
-        if current in seen:
+        if current == loop_id or current in seen:
             continue
         seen.add(current)
-        completed.discard(current)
-        skipped.discard(current)
-        outputs.pop(current, None)
-        for connection in outgoing.get(current, []):
-            stack.append(connection.target)
+        stack.extend(connection.target for connection in outgoing[current])
+    return seen
+
+
+def _loop_depth(loop_bodies: dict[str, set[str]]) -> int:
+    """How many loops are nested around the deepest node."""
+    members = set().union(*loop_bodies.values()) if loop_bodies else set()
+    return max((sum(node_id in body for body in loop_bodies.values()) for node_id in members), default=0)

@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from alembic import command
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
@@ -225,6 +226,50 @@ def test_stalled_worker_loop_stops_reporting(monkeypatch):
     progress.at -= 120
     progress.beat()
     assert beats == ["polling"]
+
+
+def test_worker_waits_for_migrations_on_a_fresh_database(rls_engine, monkeypatch):
+    monkeypatch.setattr(db_module, "engine", rls_engine)
+    monkeypatch.setattr(worker, "redis_ok", lambda: True)
+    with rls_engine.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("DROP SCHEMA nexus_private CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
+    stop = threading.Event()
+    results = []
+
+    def prepare():
+        try:
+            results.append(worker.prepare_database(stop, wait_seconds=60))
+        except Exception as exc:
+            results.append(exc)
+
+    thread = threading.Thread(target=prepare, daemon=True)
+    thread.start()
+    thread.join(2)
+    assert results == [], "the worker must keep waiting while the schema is missing"
+    try:
+        config = deploy.alembic_config()
+        with rls_engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "c4e8a91b2d70")
+        assert worker.schema_errors(rls_engine) == ["Database migrations are not up to date"]
+        with rls_engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+        thread.join(15)
+        assert results == [True]
+    finally:
+        stop.set()
+
+
+def test_worker_gives_up_when_migrations_never_arrive(rls_engine, monkeypatch):
+    monkeypatch.setattr(db_module, "engine", rls_engine)
+    monkeypatch.setattr(worker, "redis_ok", lambda: True)
+    with rls_engine.begin() as connection:
+        connection.execute(text("DROP TABLE workspace_kv, alembic_version"))
+    with pytest.raises(RuntimeError, match="migrations have not been applied"):
+        worker.prepare_database(threading.Event(), wait_seconds=0)
 
 
 def test_stranded_executions_are_requeued(auth_client):

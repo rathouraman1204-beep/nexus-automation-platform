@@ -11,6 +11,11 @@ class WorkflowValidationError(ValueError):
         self.errors = errors
 
 
+def is_trigger(node_type: str) -> bool:
+    # The schedule trigger is listed under "schedule", so the category is not enough.
+    return node_type.startswith("trigger.")
+
+
 def validate_workflow(definition: dict[str, Any] | WorkflowDefinition) -> WorkflowDefinition:
     workflow = (
         definition
@@ -28,7 +33,7 @@ def validate_workflow(definition: dict[str, Any] | WorkflowDefinition) -> Workfl
         if spec is None:
             errors.append(f"Unknown node type: {node.type}")
             continue
-        if spec.category == "triggers":
+        if is_trigger(node.type):
             triggers.append(node)
         try:
             spec.validate_parameters(node.parameters)
@@ -52,7 +57,7 @@ def validate_workflow(definition: dict[str, Any] | WorkflowDefinition) -> Workfl
 
     for node in workflow.nodes:
         spec = get_node_type(node.type)
-        if spec and spec.category != "triggers" and incoming[node.id] == 0:
+        if spec and not is_trigger(node.type) and incoming[node.id] == 0:
             errors.append(f"{node.name} is not connected to the workflow")
 
     # Cycles are allowed only when a logic.loop node is part of the cycle.

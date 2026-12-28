@@ -16,12 +16,18 @@ router = APIRouter(tags=["hooks"])
 
 
 def _webhook_secret(hook: WebhookRegistration) -> str:
-    if not hook.encrypted_secret:
-        raise HTTPException(status_code=401, detail="Webhook secret is not available for verification")
-    payload = decrypt_payload(hook.encrypted_secret)
-    secret = payload.get("secret")
+    secret = None
+    if hook.encrypted_secret:
+        try:
+            secret = decrypt_payload(hook.encrypted_secret).get("secret")
+        except ValueError:
+            secret = None
     if not secret:
-        raise HTTPException(status_code=401, detail="Webhook secret is not available for verification")
+        # Registrations created before signatures were required have no usable secret.
+        raise HTTPException(
+            status_code=401,
+            detail="This webhook has no usable signing secret. Rotate its secret in NEXUS, then sign requests with the new one.",
+        )
     return str(secret)
 
 
@@ -35,10 +41,10 @@ async def receive_hook(path_token: str, request: Request, db: Session = Depends(
     if hook is None:
         raise HTTPException(status_code=404, detail="Webhook not found")
 
+    secret = _webhook_secret(hook)
     signature = request.headers.get("x-nexus-signature") or request.headers.get("x-hub-signature-256")
     if not signature:
         raise HTTPException(status_code=401, detail="Webhook signature required")
-    secret = _webhook_secret(hook)
     if not verify_hmac(secret, body, signature):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 

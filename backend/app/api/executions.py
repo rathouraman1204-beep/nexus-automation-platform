@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.db import get_db, utcnow
 from app.deps import get_current_user, get_membership
 from app.models import ApprovalRequest, ExecutionLog, ExecutionNodeRun, User, Workflow, WorkflowExecution
 from app.queue import enqueue, run_inline
@@ -97,6 +97,7 @@ def cancel(workspace_id: UUID, execution_id: UUID, user: User = Depends(get_curr
     execution.cancel_requested = True
     if execution.status in {"queued", "waiting"}:
         execution.status = "cancelled"
+        execution.finished_at = utcnow()
     db.commit()
     return serialize_execution(execution)
 
@@ -159,8 +160,6 @@ def decide(workspace_id: UUID, approval_id: UUID, decision: str, user: User = De
         raise HTTPException(status_code=404, detail="Approval not found")
     if approval.status != "pending":
         raise HTTPException(status_code=400, detail="Approval already decided")
-    from app.db import utcnow
-
     approval.status = decision
     approval.decided_by = user.id
     approval.decided_at = utcnow()

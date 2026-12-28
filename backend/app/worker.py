@@ -5,8 +5,6 @@ import time
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from croniter import croniter
-
 from app.db import SessionLocal, utcnow
 from app.engine.runtime import execute_workflow
 from app.models import PollJob, ScheduledJob, Workflow, WorkflowExecution
@@ -25,7 +23,7 @@ from app.queue import (
     run_inline,
 )
 from app.rls import bind_system_workspace
-from app.services.triggers import poll_once
+from app.services.triggers import next_schedule_time, poll_once
 
 logger = logging.getLogger("nexus.worker")
 
@@ -98,7 +96,10 @@ def tick_schedules() -> None:
             db.flush()
             pending.append(str(execution.id))
             job.last_run_at = now
-            job.next_run_at = croniter(job.cron, now).get_next(type(now))
+            try:
+                job.next_run_at = next_schedule_time(job.cron, job.timezone, now)
+            except (OSError, ValueError, KeyError):
+                job.next_run_at = next_schedule_time(job.cron, "UTC", now)
         db.commit()
         _dispatch_scoped(pending)
     finally:
@@ -152,28 +153,48 @@ def requeue_stranded_executions(older_than_seconds: int = 60) -> int:
     return sum(1 for execution_id in ids if enqueue({"type": "workflow", "execution_id": execution_id}))
 
 
+def schema_errors(engine) -> list[str]:
+    """Report why the schema is not ready for a worker outside production."""
+    from sqlalchemy import inspect, text
+
+    from app.db import Base
+
+    tables = set(inspect(engine).get_table_names())
+    if "alembic_version" in tables:
+        from app.deploy import head_revision
+
+        with engine.connect() as connection:
+            current = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        if current != head_revision():
+            return ["Database migrations are not up to date"]
+    if not set(Base.metadata.tables) <= tables:
+        return ["Database migrations have not been applied"]
+    return []
+
+
 def prepare_database(stop: threading.Event, wait_seconds: int = 300) -> bool:
     from app import db as db_module
     from app.rls import ensure_rls
 
-    settings = get_settings()
-    if not settings.is_production:
-        ensure_rls(db_module.engine)
-        return True
     from app.deploy import config_errors, runtime_errors
 
-    errors = config_errors()
-    if errors:
-        raise RuntimeError("Invalid worker configuration: " + "; ".join(errors))
+    production = get_settings().is_production
+    if production:
+        errors = config_errors()
+        if errors:
+            raise RuntimeError("Invalid worker configuration: " + "; ".join(errors))
+    check = runtime_errors if production else schema_errors
     deadline = time.monotonic() + wait_seconds
     while not stop.is_set():
         try:
-            errors = runtime_errors(db_module.engine)
+            errors = check(db_module.engine)
             if not redis_ok():
                 errors.append("Redis is unreachable")
         except Exception as exc:
             errors = [f"Database is unreachable ({type(exc).__name__})"]
         if not errors:
+            if not production:
+                ensure_rls(db_module.engine)
             return True
         if time.monotonic() >= deadline:
             raise RuntimeError("Worker dependencies are not ready: " + "; ".join(errors))

@@ -94,7 +94,7 @@ class LocalTestProvider(ModelProvider):
         max_tokens: int = 800,
     ) -> dict[str, Any]:
         user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        if tools and "tool" in user.lower():
+        if tools and "tool" in user.lower() and messages[-1]["role"] != "tool":
             tool_name = tools[0]["function"]["name"]
             return {
                 "text": "",

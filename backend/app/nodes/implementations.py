@@ -137,14 +137,27 @@ def execute_merge(ctx: NodeContext) -> NodeResult:
 
 
 def execute_loop(ctx: NodeContext) -> NodeResult:
-    max_iterations = int(ctx.param("maxIterations", ctx.settings.get("maxLoopIterations", 25)))
-    items = ctx.input_items or [{"json": {}}]
-    if max_iterations < 1:
-        raise ValueError("Loop maxIterations must be at least 1")
-    if len(items) > max_iterations:
-        raise ValueError(f"Loop exceeded max iterations ({max_iterations})")
-    limited = items[:max_iterations]
-    return NodeResult(items=limited, handles={"loop": limited, "done": limited, "main": limited})
+    """Emit one item on "loop" per pass, then everything on "done".
+
+    The engine calls this again after the loop body finishes. Items the body
+    connects back to the loop are collected and become the "done" output.
+    """
+    state = ctx.services["loop_state"].setdefault(ctx.node_id, {})
+    if "items" not in state:
+        max_iterations = int(ctx.param("maxIterations", ctx.settings.get("maxLoopIterations", 25)))
+        items = ctx.input_items or [{"json": {}}]
+        if max_iterations < 1:
+            raise ValueError("Loop maxIterations must be at least 1")
+        if len(items) > max_iterations:
+            raise ValueError(f"Loop exceeded max iterations ({max_iterations})")
+        state.update(items=items, index=0, results=[], active=True)
+    if state["index"] < len(state["items"]):
+        item = state["items"][state["index"]]
+        state["index"] += 1
+        return NodeResult(items=[item], handles={"loop": [item]})
+    state["active"] = False
+    done = state["results"] or state["items"]
+    return NodeResult(items=done, handles={"loop": [], "done": done, "main": done})
 
 
 def execute_http(ctx: NodeContext) -> NodeResult:
@@ -195,7 +208,12 @@ def execute_http(ctx: NodeContext) -> NodeResult:
 
 def execute_code(ctx: NodeContext) -> NodeResult:
     code = str(ctx.param("code", "output_items = items"))
-    result = run_python(code, ctx.input_items, timeout=int(ctx.param("timeoutSeconds", 5)))
+    result = run_python(
+        code,
+        ctx.input_items,
+        timeout=int(ctx.param("timeoutSeconds", 5)),
+        check_interrupt=ctx.services.get("check_interrupt"),
+    )
     return _ok(result)
 
 

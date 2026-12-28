@@ -135,7 +135,7 @@ def run_agent(
                     db.commit()
                     return execution
                 result = (tool_executor or (lambda n, a: _default_tool(db, agent, n, a)))(name, parsed)
-                history.append({"role": "tool", "content": json.dumps(redact(result))})
+                history.append({"role": "tool", "tool_call_id": call.get("id"), "content": json.dumps(redact(result))})
         else:
             raise AgentRuntimeError("Agent reached the maximum iteration limit")
 
@@ -223,7 +223,6 @@ def run_team(db: Session, team: AgentTeam, task: str, execution: AgentExecution 
 
     members = team.members or {}
     hops = 0
-    depth = 0
     transcript: list[dict[str, Any]] = []
     shared = {"task": task, "findings": [], "result": None, "verified": False}
 
@@ -257,10 +256,10 @@ def run_team(db: Session, team: AgentTeam, task: str, execution: AgentExecution 
         for role in ["research", "analysis", "execution", "verification"]:
             if hops >= team.max_hops:
                 raise AgentRuntimeError("Team exceeded the hop limit")
-            if depth >= team.max_delegation_depth:
+            # Members never delegate further, so each delegation is one level deep.
+            if team.max_delegation_depth < 1:
                 raise AgentRuntimeError("Team exceeded the delegation depth")
             agent = load_agent(role)
-            depth += 1
             prompt = (
                 f"Role: {role}\nTask: {task}\nShared state: {json.dumps(shared)}\n"
                 "Return a concise result for the supervisor. Do not delegate further."

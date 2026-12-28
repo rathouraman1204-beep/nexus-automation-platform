@@ -1,11 +1,21 @@
 import json
+import logging
 import os
+import selectors
 import shutil
 import subprocess
 import tempfile
-from typing import Any
+import time
+from typing import Any, Callable
+from uuid import uuid4
 
 from app.config import get_settings
+
+logger = logging.getLogger("nexus.sandbox")
+
+# Container startup is allowed on top of the code timeout.
+STARTUP_GRACE_SECONDS = 15
+MAX_STREAM_BYTES = 256_000
 
 ALLOWED_IMPORTS = {
     "json",
@@ -23,7 +33,7 @@ ALLOWED_IMPORTS = {
 }
 
 WRAPPER = r'''
-import json, sys, builtins
+import contextlib, json, sys, builtins
 ALLOWED = set(%r)
 
 _real_import = builtins.__import__
@@ -40,14 +50,16 @@ items = payload.get("items", [])
 user_code = payload.get("code", "")
 output_items = []
 local_vars = {"items": items, "output_items": output_items, "json": json}
-exec(compile(user_code, "<nexus-code>", "exec"), {"__builtins__": {
-    "len": len, "range": range, "min": min, "max": max, "sum": sum,
-    "sorted": sorted, "enumerate": enumerate, "zip": zip, "list": list,
-    "dict": dict, "str": str, "int": int, "float": float, "bool": bool,
-    "abs": abs, "round": round, "isinstance": isinstance, "print": print,
-    "Exception": Exception, "ValueError": ValueError, "ImportError": ImportError,
-    "True": True, "False": False, "None": None,
-}}, local_vars)
+# stdout carries the JSON result, so user prints go to stderr.
+with contextlib.redirect_stdout(sys.stderr):
+    exec(compile(user_code, "<nexus-code>", "exec"), {"__builtins__": {
+        "len": len, "range": range, "min": min, "max": max, "sum": sum,
+        "sorted": sorted, "enumerate": enumerate, "zip": zip, "list": list,
+        "dict": dict, "str": str, "int": int, "float": float, "bool": bool,
+        "abs": abs, "round": round, "isinstance": isinstance, "print": print,
+        "Exception": Exception, "ValueError": ValueError, "ImportError": ImportError,
+        "True": True, "False": False, "None": None,
+    }}, local_vars)
 result = local_vars.get("output_items", output_items)
 json.dump({"items": result}, sys.stdout)
 '''
@@ -162,7 +174,76 @@ def isolation_capabilities() -> dict[str, Any]:
     }
 
 
-def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = None) -> list[dict[str, Any]]:
+def _remove_container(runtime: str, name: str, env: dict[str, str]) -> None:
+    """Killing the client does not stop the container, so stop it by name."""
+    for arguments in (["kill", name], ["rm", "--force", name]):
+        try:
+            subprocess.run([runtime, *arguments], capture_output=True, check=False, timeout=20, env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.error("Could not %s sandbox container %s: %s", arguments[0], name, type(exc).__name__)
+
+
+def _communicate(
+    process: subprocess.Popen,
+    payload: bytes,
+    deadline: float,
+    check_interrupt: Callable[[], None] | None,
+) -> tuple[bytes, bytes]:
+    """Stream process output with a size cap instead of buffering it in full."""
+    captured = {process.stdout: bytearray(), process.stderr: bytearray()}
+    remaining = memoryview(payload)
+    next_check = 0.0
+    with selectors.DefaultSelector() as selector:
+        for stream, event in (
+            (process.stdin, selectors.EVENT_WRITE),
+            (process.stdout, selectors.EVENT_READ),
+            (process.stderr, selectors.EVENT_READ),
+        ):
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream, event)
+        while selector.get_map() or process.poll() is None:
+            now = time.monotonic()
+            if now >= deadline:
+                raise SandboxError("Code execution timed out")
+            if check_interrupt and now >= next_check:
+                check_interrupt()
+                next_check = now + 1
+            if not selector.get_map():
+                time.sleep(0.05)
+                continue
+            for key, _ in selector.select(timeout=min(0.5, deadline - now)):
+                stream = key.fileobj
+                if stream is process.stdin:
+                    try:
+                        remaining = remaining[os.write(stream.fileno(), remaining[:65536]):]
+                    except BlockingIOError:
+                        continue
+                    except BrokenPipeError:
+                        remaining = remaining[:0]
+                    if not remaining:
+                        selector.unregister(stream)
+                        try:
+                            stream.close()
+                        except BrokenPipeError:
+                            pass
+                    continue
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(stream)
+                    continue
+                if len(captured[stream]) + len(chunk) > MAX_STREAM_BYTES:
+                    raise SandboxError("Code node output exceeds the size limit")
+                captured[stream] += chunk
+    return bytes(captured[process.stdout]), bytes(captured[process.stderr])
+
+
+def run_python(
+    code: str,
+    items: list[dict[str, Any]],
+    timeout: int | None = None,
+    check_interrupt: Callable[[], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Run user code in a container. check_interrupt raises to stop the run early."""
     settings = get_settings()
     timeout = timeout or settings.code_timeout_seconds
     if len(code) > 20_000:
@@ -171,6 +252,8 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
     if runtime is None:
         raise SandboxError("User code execution requires a verified rootless container runtime")
     image = settings.nexus_code_image
+    name = f"nexus-code-{uuid4().hex}"
+    limit = timeout + STARTUP_GRACE_SECONDS
     with tempfile.TemporaryDirectory(prefix="nexus-code-") as tmp:
         os.chmod(tmp, 0o755)
         script = os.path.join(tmp, "runner.py")
@@ -181,6 +264,8 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
             runtime,
             "run",
             "--rm",
+            "--name",
+            name,
             "-i",
             "--network",
             "none",
@@ -195,6 +280,9 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
             "0.50",
             "--pids-limit",
             "32",
+            # Stops runaway code even if this process dies before it can clean up.
+            "--ulimit",
+            f"cpu={limit}:{limit}",
             "--security-opt",
             "no-new-privileges",
             "--cap-drop",
@@ -210,22 +298,24 @@ def run_python(code: str, items: list[dict[str, Any]], timeout: int | None = Non
             "/sandbox/runner.py",
         ]
         env = {"PATH": os.environ.get("PATH", "/usr/bin")}
+        body = json.dumps({"code": code, "items": items}).encode()
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+        finished = False
         try:
-            completed = subprocess.run(
-                command,
-                input=json.dumps({"code": code, "items": items}).encode(),
-                capture_output=True,
-                timeout=timeout + 15,
-                env=env,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise SandboxError("Code execution timed out") from exc
-    if completed.returncode != 0:
-        err = (completed.stderr or completed.stdout).decode()[-2000:]
+            stdout, stderr = _communicate(process, body, time.monotonic() + limit, check_interrupt)
+            finished = True
+        finally:
+            if not finished:
+                process.kill()
+                process.wait()
+                _remove_container(runtime, name, env)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                stream.close()
+    if process.returncode != 0:
+        err = (stderr or stdout).decode(errors="replace")[-2000:]
         raise SandboxError(err or "Code execution failed")
     try:
-        payload = json.loads(completed.stdout.decode() or "{}")
+        payload = json.loads(stdout.decode() or "{}")
     except json.JSONDecodeError as exc:
         raise SandboxError("Code node returned invalid JSON") from exc
     result = payload.get("items", [])

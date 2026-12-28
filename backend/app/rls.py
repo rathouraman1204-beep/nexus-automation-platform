@@ -277,9 +277,6 @@ BEGIN
   IF to_regclass('public.alembic_version') IS NOT NULL THEN
     ALTER TABLE public.alembic_version ENABLE ROW LEVEL SECURITY;
   END IF;
-  IF to_regprocedure('nexus_private.apply_supabase_grants()') IS NOT NULL THEN
-    EXECUTE 'SELECT nexus_private.apply_supabase_grants()';
-  END IF;
 END $$;
 """
     )

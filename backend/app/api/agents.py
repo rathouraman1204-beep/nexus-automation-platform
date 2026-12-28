@@ -148,6 +148,8 @@ def chat(workspace_id: UUID, agent_id: UUID, body: ChatBody, user: User = Depend
     agent = db.get(Agent, agent_id)
     if agent is None or agent.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Agent not found")
+    if agent.status != "active":
+        raise HTTPException(status_code=409, detail=f"Agent is {agent.status}. Activate it to chat.")
     conversation_id = body.conversation_id
     if conversation_id is None:
         conversation = AgentConversation(workspace_id=workspace_id, agent_id=agent.id, title=body.message[:80], created_by=user.id)

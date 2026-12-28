@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -403,7 +404,9 @@ class EventRegistration(Base):
 
 class EventRecord(Base):
     __tablename__ = "event_records"
-    __table_args__ = (UniqueConstraint("registration_id", "idempotency_key"),)
+    __table_args__ = (
+        Index("ix_event_records_registration_idempotency", "registration_id", "idempotency_key", unique=True),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)

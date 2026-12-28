@@ -22,7 +22,6 @@ from app.config import get_settings
 from app.rls import ALL_TABLES, RLS_ROLE, WORKSPACE_TABLES
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-PRIVATE_TABLES = ("users", "credentials", "webhook_registrations", "event_registrations", "oauth_states", "audit_events")
 
 
 def alembic_config() -> Config:
@@ -111,15 +110,16 @@ def _database_errors(connection: Connection, require_supabase: bool) -> list[str
         if not scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :role)", role=client_role):
             continue
         for table in ALL_TABLES:
-            if scalar("SELECT has_table_privilege(:role, :table, 'INSERT, UPDATE, DELETE, TRUNCATE')", role=client_role, table=f"public.{table}"):
-                errors.append(f"{client_role} can write {table}")
-            if (client_role == "anon" or table in PRIVATE_TABLES) and scalar(
-                "SELECT has_table_privilege(:role, :table, 'SELECT')", role=client_role, table=f"public.{table}"
+            access = {"role": client_role, "table": f"public.{table}"}
+            if scalar(
+                "SELECT has_any_column_privilege(:role, :table, 'INSERT, UPDATE') OR has_table_privilege(:role, :table, 'DELETE, TRUNCATE')", **access
             ):
+                errors.append(f"{client_role} can write {table}")
+            if scalar("SELECT has_any_column_privilege(:role, :table, 'SELECT')", **access):
                 errors.append(f"{client_role} can read {table}")
 
     if require_supabase:
-        if scalar("SELECT to_regprocedure('nexus_private.apply_supabase_grants()')") is None:
+        if scalar("SELECT to_regprocedure('nexus_private.handle_auth_user()')") is None:
             errors.append("The Supabase migration has not been applied")
         triggers = scalar(
             "SELECT count(*) FROM pg_trigger WHERE tgrelid = to_regclass('auth.users') "
