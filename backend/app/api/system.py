@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.nodes.registry import catalog
 from app.engine.sandbox import isolation_capabilities
-from app.queue import redis_ok
+from app.queue import redis_ok, worker_alive
 
 router = APIRouter(tags=["system"])
 
@@ -32,6 +32,20 @@ def health(db: Session = Depends(get_db)):
             "supabase": settings.supabase_enabled and not settings.auth_config_errors(),
         },
     }
+
+
+@router.get("/ready")
+def ready(response: Response, db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
+    queue_ok = redis_ok()
+    healthy = db_ok and queue_ok
+    if not healthy:
+        response.status_code = 503
+    return {"status": "ok" if healthy else "unavailable", "database": db_ok, "redis": queue_ok, "worker": worker_alive()}
 
 
 @router.get("/nodes")

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.deps import get_current_user, get_membership
 from app.models import ApprovalRequest, ExecutionLog, ExecutionNodeRun, User, Workflow, WorkflowExecution
-from app.queue import enqueue
+from app.queue import enqueue, run_inline
 
 router = APIRouter(tags=["executions"])
 
@@ -118,9 +118,7 @@ def retry(workspace_id: UUID, execution_id: UUID, user: User = Depends(get_curre
     db.add(clone)
     db.commit()
     queued = enqueue({"type": "workflow", "execution_id": str(clone.id)})
-    from app.config import get_settings
-
-    if get_settings().nexus_inline_worker or not queued:
+    if run_inline(queued):
         from app.engine.runtime import execute_workflow
 
         execute_workflow(db, clone.id)
@@ -173,9 +171,7 @@ def decide(workspace_id: UUID, approval_id: UUID, decision: str, user: User = De
             execution.status = "queued"
             db.commit()
             queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})
-            from app.config import get_settings
-
-            if get_settings().nexus_inline_worker or not queued:
+            if run_inline(queued):
                 from app.engine.runtime import execute_workflow
 
                 execute_workflow(db, execution.id)

@@ -28,6 +28,20 @@ export function ExecutionDetailPage() {
 
   useEffect(() => { load().catch((err: Error) => setError(err.message)); }, [workspaceId, executionId]);
 
+  useEffect(() => {
+    if (!workspaceId || !executionId || !data || !["queued", "running"].includes(data.status)) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api<Detail>(`/api/workspaces/${workspaceId}/executions/${executionId}`)
+        .then((next) => { if (active) setData(next); })
+        .catch((err: Error) => { if (active) setError(err.message); });
+    }, 1500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [data, workspaceId, executionId]);
+
   async function retry() {
     if (!workspaceId || !executionId) return;
     const next = await api<{ id: string }>(`/api/workspaces/${workspaceId}/executions/${executionId}/retry`, { method: "POST" });

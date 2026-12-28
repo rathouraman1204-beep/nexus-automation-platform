@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     nexus_secret_key: str = "dev-only-change-me"
     nexus_encryption_key: str = ""
     database_url: str = "postgresql+psycopg://nexus:nexus@localhost:5432/nexus"
+    nexus_db_pool_size: int = 5
+    nexus_db_max_overflow: int = 10
+    nexus_log_level: str = "INFO"
     redis_url: str = "redis://localhost:6379/0"
     xai_api_key: str = ""
     xai_base_url: str = "https://api.x.ai/v1"
@@ -52,9 +55,59 @@ class Settings(BaseSettings):
     nexus_code_runtime: str = "auto"
     nexus_code_image: str = "docker.io/library/python:3.12-slim"
 
+    @field_validator("database_url")
+    @classmethod
+    def _use_psycopg(cls, value: str) -> str:
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                return "postgresql+psycopg://" + value[len(prefix):]
+        return value
+
     @property
     def cors_origin_list(self) -> List[str]:
-        return [item.strip() for item in self.nexus_cors_origins.split(",") if item.strip()]
+        return [item.strip().rstrip("/") for item in self.nexus_cors_origins.split(",") if item.strip()]
+
+    def production_config_errors(self) -> list[str]:
+        if not self.is_production:
+            return []
+        from cryptography.fernet import Fernet
+
+        errors: list[str] = []
+        if len(self.nexus_secret_key) < 32 or self.nexus_secret_key.startswith("replace-with"):
+            errors.append("NEXUS_SECRET_KEY must be a random value of at least 32 characters")
+        try:
+            Fernet(self.nexus_encryption_key.strip().encode())
+        except (ValueError, TypeError):
+            errors.append("NEXUS_ENCRYPTION_KEY must be a valid Fernet key")
+        if self.nexus_allow_mock_integrations:
+            errors.append("NEXUS_ALLOW_MOCK_INTEGRATIONS must be false in production")
+        if self.nexus_inline_worker:
+            errors.append("NEXUS_INLINE_WORKER must be false in production")
+
+        database = urlparse(self.database_url)
+        if not database.scheme.startswith("postgresql"):
+            errors.append("DATABASE_URL must be a PostgreSQL URL")
+        else:
+            host = database.hostname or ""
+            if host in {"localhost", "127.0.0.1", ""}:
+                errors.append("DATABASE_URL must point at the hosted PostgreSQL database")
+            if database.port == 6543:
+                errors.append("DATABASE_URL must use the session pooler or direct connection on port 5432")
+            if "sslmode=require" not in database.query and "sslmode=verify" not in database.query:
+                errors.append("DATABASE_URL must include sslmode=require or sslmode=verify-full")
+        if not self.redis_url.startswith(("redis://", "rediss://")):
+            errors.append("REDIS_URL must be a redis:// or rediss:// URL")
+
+        origins = self.cors_origin_list
+        if not origins:
+            errors.append("NEXUS_CORS_ORIGINS is required")
+        for origin in origins:
+            if not _is_https_origin(origin):
+                errors.append("NEXUS_CORS_ORIGINS entries must be exact https origins")
+                break
+        if not _is_https_origin(self.nexus_public_url.rstrip("/")):
+            errors.append("NEXUS_PUBLIC_URL must be an https origin")
+        return errors
 
     @field_validator("nexus_allow_local_auth", mode="before")
     @classmethod
@@ -120,6 +173,11 @@ class Settings(BaseSettings):
 
 
 LOCAL_AUTH_ENVIRONMENTS = {"development", "local", "test"}
+
+
+def _is_https_origin(value: str) -> bool:
+    parsed = urlparse(value)
+    return parsed.scheme == "https" and bool(parsed.hostname) and "*" not in value and not (parsed.path or parsed.query or parsed.fragment)
 
 
 def is_publishable_key(key: str) -> bool:

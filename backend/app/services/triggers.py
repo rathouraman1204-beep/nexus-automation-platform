@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import get_settings
 from app.db import new_id, utcnow
 from app.models import EventRecord, EventRegistration, PollJob, Workflow, WorkflowExecution
-from app.queue import enqueue
+from app.queue import enqueue, run_inline
 from app.security import assert_safe_url
 
 
@@ -92,10 +92,9 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
 
 
 def dispatch_executions(db: Session, execution_ids: list[str]) -> None:
-    settings = get_settings()
     for execution_id in execution_ids:
         queued = enqueue({"type": "workflow", "execution_id": execution_id})
-        if settings.nexus_inline_worker or not queued:
+        if run_inline(queued):
             from uuid import UUID
 
             from app.engine.runtime import execute_workflow

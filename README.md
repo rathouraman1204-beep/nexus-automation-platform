@@ -161,7 +161,7 @@ Production deployment uses the same containers as Compose, with:
 - Worker process running beside the API
 - Database migrations applied before the new API starts
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for the deployment checklist. This release is a functional self-hosted foundation. It is not claimed as a hardened multi-region SaaS.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the deployment checklist and [DEPLOYMENT.md](DEPLOYMENT.md) for the Render, Supabase, and Vercel setup. This release is a functional self-hosted foundation. It is not claimed as a hardened multi-region SaaS.
 
 ## Documentation
 

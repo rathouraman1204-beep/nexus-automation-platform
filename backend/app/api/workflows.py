@@ -10,7 +10,7 @@ from app.db import get_db, utcnow
 from app.deps import get_current_user, get_membership
 from app.engine.validator import WorkflowValidationError, validate_workflow
 from app.models import EventRegistration, PollJob, ScheduledJob, User, WebhookRegistration, Workflow, WorkflowExecution, WorkflowVersion
-from app.queue import enqueue
+from app.queue import enqueue, run_inline
 from app.security import encrypt_payload, hash_secret
 from app.services.audit import write_audit
 from app.services.workflow_builder import generate_workflow
@@ -65,9 +65,7 @@ def serialize_workflow(db: Session, workflow: Workflow) -> dict:
 
 def _dispatch(db: Session, execution: WorkflowExecution) -> None:
     queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})
-    from app.config import get_settings
-
-    if get_settings().nexus_inline_worker or not queued:
+    if run_inline(queued):
         from app.engine.runtime import execute_workflow
 
         execute_workflow(db, execution.id)

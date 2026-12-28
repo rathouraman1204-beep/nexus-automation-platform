@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models import EventRegistration, WebhookRegistration, Workflow, WorkflowExecution
-from app.queue import enqueue
+from app.queue import enqueue, run_inline
 from app.rate_limit import enforce_rate_limit
 from app.rls import bind_system_workspace
 from app.security import decrypt_payload, verify_hmac
@@ -61,7 +61,7 @@ async def receive_hook(path_token: str, request: Request, db: Session = Depends(
     db.add(execution)
     db.commit()
     queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})
-    if get_settings().nexus_inline_worker or not queued:
+    if run_inline(queued):
         from app.engine.runtime import execute_workflow
 
         execute_workflow(db, execution.id)
@@ -94,7 +94,7 @@ async def receive_event(path_token: str, request: Request, db: Session = Depends
     db.commit()
     if record.execution_id and record.status == "accepted" and not getattr(record, "duplicate", False):
         queued = enqueue({"type": "workflow", "execution_id": str(record.execution_id)})
-        if get_settings().nexus_inline_worker or not queued:
+        if run_inline(queued):
             from app.engine.runtime import execute_workflow
 
             execute_workflow(db, record.execution_id)
