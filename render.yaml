@@ -1,0 +1,101 @@
+# Render Blueprint for the NEXUS API, workflow worker, and Redis-compatible queue.
+# Application data stays in the existing Supabase PostgreSQL database.
+# See DEPLOYMENT.md before applying this file.
+# Create an environment group named nexus-secrets in the Render Dashboard first,
+# containing DATABASE_URL, NEXUS_ENCRYPTION_KEY, and NEXUS_CORS_ORIGINS.
+
+envVarGroups:
+  - name: nexus-shared
+    envVars:
+      - key: NEXUS_ENV
+        value: production
+      - key: NEXUS_SECRET_KEY
+        generateValue: true
+      - key: NEXUS_ALLOW_MOCK_INTEGRATIONS
+        value: "false"
+      - key: NEXUS_INLINE_WORKER
+        value: "false"
+      - key: NEXUS_ALLOW_LOCAL_AUTH
+        value: "false"
+      - key: SUPABASE_URL
+        value: https://pbrjolwhmtccbmtgskmh.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        value: sb_publishable_yOgPu7TrEwA9swEN0Knq1w_VB9TGhi4
+      - key: SUPABASE_JWT_AUDIENCE
+        value: authenticated
+      - key: NEXUS_LOG_LEVEL
+        value: INFO
+      - key: NEXUS_CODE_RUNTIME
+        value: disabled
+
+services:
+  - type: keyvalue
+    name: nexus-redis
+    region: singapore
+    plan: 256mb
+    maxmemoryPolicy: noeviction
+    persistenceMode: journal-snapshot
+    ipAllowList: []
+
+  - type: web
+    name: nexus-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    preDeployCommand: python -m app.deploy verify
+    dockerCommand: ./start-api.sh
+    healthCheckPath: /api/ready
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - fromGroup: nexus-shared
+      - fromGroup: nexus-secrets
+      - key: NEXUS_PUBLIC_URL
+        fromService:
+          type: web
+          name: nexus-api
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: nexus-redis
+          property: connectionString
+      - key: NEXUS_DB_POOL_SIZE
+        value: "4"
+      - key: NEXUS_DB_MAX_OVERFLOW
+        value: "2"
+
+  - type: worker
+    name: nexus-worker
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    preDeployCommand: python -m app.deploy verify
+    dockerCommand: python -m app.worker
+    maxShutdownDelaySeconds: 120
+    envVars:
+      - fromGroup: nexus-shared
+      - fromGroup: nexus-secrets
+      - key: NEXUS_PUBLIC_URL
+        fromService:
+          type: web
+          name: nexus-api
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: nexus-redis
+          property: connectionString
+      - key: NEXUS_DB_POOL_SIZE
+        value: "2"
+      - key: NEXUS_DB_MAX_OVERFLOW
+        value: "1"

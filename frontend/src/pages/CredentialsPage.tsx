@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Credential = { id: string; name: string; integrationKey: string; authType: string; status: string; metadata: Record<string, unknown> };
 
 export function CredentialsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [items, setItems] = useState<Credential[] | null>(null);
   const [error, setError] = useState("");
   const [name, setName] = useState("Telegram bot");

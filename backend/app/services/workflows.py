@@ -72,7 +72,7 @@ def save_draft(db: Session, workflow: Workflow, user_id: UUID, definition: dict[
     validate_workflow(definition)
     latest = (
         db.query(WorkflowVersion)
-        .filter(WorkflowVersion.workflow_id == workflow.id)
+        .filter(WorkflowVersion.workflow_id == workflow.id, WorkflowVersion.workspace_id == workflow.workspace_id)
         .order_by(WorkflowVersion.version_number.desc())
         .first()
     )

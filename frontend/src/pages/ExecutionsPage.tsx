@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Execution = { id: string; workflowName: string; status: string; triggerType: string; durationSeconds: number | null; createdAt: string };
@@ -10,7 +11,7 @@ function formatCreated(value: string) {
 }
 
 export function ExecutionsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [items, setItems] = useState<Execution[] | null>(null);
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");

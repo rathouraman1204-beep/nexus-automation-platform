@@ -13,11 +13,14 @@ import {
   type Node,
 } from "@xyflow/react";
 import Editor from "@monaco-editor/react";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState } from "../components/Status";
 import { NexusNode } from "../studio/NexusNode";
+import { ParametersEditor } from "../studio/ParametersEditor";
 import { useStudio } from "../studio/store";
-import type { NodeCatalogItem, Workflow, WorkflowDefinition } from "../types";
+import { TriggerPanel, WebhookSecretNotice } from "../studio/TriggerPanel";
+import type { NodeCatalogItem, Workflow, WorkflowDefinition, WorkflowTriggers } from "../types";
 
 const nodeTypes = { nexus: NexusNode };
 
@@ -47,9 +50,14 @@ function toFlow(definition: WorkflowDefinition, catalog: NodeCatalogItem[]): { n
 
 export function StudioPage() {
   const { workflowId } = useParams();
-  const workspaceId = getWorkspaceId();
+  // Remount per workflow so a secret, message, or error never carries over to another one.
+  return <Studio key={workflowId} workflowId={workflowId} />;
+}
+
+function Studio({ workflowId }: { workflowId?: string }) {
+  const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
-  const { definition, setDefinition, selectedIds, select, undo, redo, copy, paste } = useStudio();
+  const { definition, load, setDefinition, selectedIds, select, undo, redo, copy, paste } = useStudio();
   const [catalog, setCatalog] = useState<NodeCatalogItem[]>([]);
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [query, setQuery] = useState("");
@@ -58,6 +66,9 @@ export function StudioPage() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState("");
+  const [triggers, setTriggers] = useState<WorkflowTriggers | null>(null);
+  // Held only in this component's state, so leaving the page discards it.
+  const [secret, setSecret] = useState("");
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
@@ -73,20 +84,37 @@ export function StudioPage() {
     api<Workflow>(`/api/workspaces/${workspaceId}/workflows/${workflowId}`)
       .then((item) => {
         setWorkflow(item);
-        if (item.definition) setDefinition(item.definition, false);
+        if (item.definition) load(item.definition);
       })
       .catch((err: Error) => setError(err.message));
-  }, [workspaceId, workflowId, setDefinition]);
+  }, [workspaceId, workflowId, load]);
+
+  const loadTriggers = useCallback(async () => {
+    if (!workspaceId || !workflowId) return;
+    setTriggers(await api<WorkflowTriggers>(`/api/workspaces/${workspaceId}/workflows/${workflowId}/triggers`));
+  }, [workspaceId, workflowId]);
+
+  useEffect(() => {
+    loadTriggers().catch((err: Error) => setActionError(`Trigger URLs could not be loaded: ${err.message}`));
+  }, [loadTriggers]);
 
   useEffect(() => {
     if (!definition) return;
     const flow = toFlow(definition, catalog);
-    setNodes(flow.nodes);
+    // Keep the selection, or the inspector closes after every keystroke.
+    setNodes((current) => {
+      const selected = new Set(current.filter((node) => node.selected).map((node) => node.id));
+      return flow.nodes.map((node) => ({ ...node, selected: selected.has(node.id) }));
+    });
     setEdges(flow.edges);
   }, [definition, catalog, setNodes, setEdges]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      // Leave copy, paste, and undo to text fields and the code editor.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable='true'], .monaco-editor")) return;
+      if (event.key === "c" && window.getSelection()?.toString()) return;
       if ((event.metaKey || event.ctrlKey) && event.key === "z") { event.preventDefault(); undo(); }
       if ((event.metaKey || event.ctrlKey) && event.key === "y") { event.preventDefault(); redo(); }
       if ((event.metaKey || event.ctrlKey) && event.key === "c") copy();
@@ -169,11 +197,36 @@ export function StudioPage() {
     const saved = await save();
     if (!saved) return;
     try {
-      const published = await api<Workflow>(`/api/workspaces/${workspaceId}/workflows/${workflowId}/publish`, { method: "POST" });
+      const { webhookSecret, ...published } = await api<Workflow & { webhookSecret?: string }>(
+        `/api/workspaces/${workspaceId}/workflows/${workflowId}/publish`,
+        { method: "POST" },
+      );
       setWorkflow(published);
+      if (webhookSecret) setSecret(webhookSecret);
       setMessage("Published");
+      await loadTriggers();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Publish failed");
+    }
+  }
+
+  async function rotateSecret() {
+    if (!workspaceId || !workflowId) return;
+    if (!window.confirm("Rotate the webhook secret? The current secret stops working immediately, so every caller needs the new one.")) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      const { webhookSecret } = await api<{ webhookSecret: string }>(
+        `/api/workspaces/${workspaceId}/workflows/${workflowId}/webhook/rotate-secret`,
+        { method: "POST" },
+      );
+      setSecret(webhookSecret);
+      setMessage("Webhook secret rotated");
+      await loadTriggers();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Secret rotation failed");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -205,11 +258,15 @@ export function StudioPage() {
 
   async function generate() {
     if (!workspaceId || prompt.length < 8) return;
-    const result = await api<{ workflow: Workflow }>(`/api/workspaces/${workspaceId}/workflows/generate`, {
-      method: "POST",
-      body: JSON.stringify({ prompt, provider: "local" }),
-    });
-    navigate(`/workflows/${result.workflow.id}`);
+    try {
+      const result = await api<{ workflow: Workflow }>(`/api/workspaces/${workspaceId}/workflows/generate`, {
+        method: "POST",
+        body: JSON.stringify({ prompt, provider: "local" }),
+      });
+      navigate(`/workflows/${result.workflow.id}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Generation failed");
+    }
   }
 
   const filtered = useMemo(
@@ -239,6 +296,7 @@ export function StudioPage() {
       </div>
       {message && <div className="muted" style={{ padding: "8px 16px" }}>{message}</div>}
       {actionError && <div className="badge bad" style={{ margin: "8px 16px" }}>{actionError}</div>}
+      {secret && <WebhookSecretNotice secret={secret} onDismiss={() => setSecret("")} />}
       <div className="studio" style={{ height: actionError || message ? "calc(100vh - 120px)" : undefined }}>
         <aside className="studio-pane">
           <input className="search" placeholder="Search nodes" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -272,12 +330,13 @@ export function StudioPage() {
             fitView
             multiSelectionKeyCode="Shift"
             deleteKeyCode={["Backspace", "Delete"]}
-            onNodesDelete={(deleted) => {
-              const ids = new Set(deleted.map((node) => node.id));
+            onDelete={({ nodes: deletedNodes, edges: deletedEdges }) => {
+              const ids = new Set(deletedNodes.map((node) => node.id));
+              const edgeIds = new Set(deletedEdges.map((edge) => edge.id));
               setDefinition({
                 ...definition,
                 nodes: definition.nodes.filter((node) => !ids.has(node.id)),
-                connections: definition.connections.filter((connection) => !ids.has(connection.source) && !ids.has(connection.target)),
+                connections: definition.connections.filter((connection) => !edgeIds.has(connection.id) && !ids.has(connection.source) && !ids.has(connection.target)),
               });
             }}
           >
@@ -295,32 +354,23 @@ export function StudioPage() {
               <label className="field">Type<input value={selected.type} readOnly /></label>
               <label className="field">Credential ID<input value={selected.credentialId || ""} onChange={(e) => updateSelected({ credentialId: e.target.value || null })} /></label>
               {selected.type === "code.python" ? (
-                <Editor
-                  height="240px"
-                  theme="vs-dark"
-                  defaultLanguage="python"
-                  value={String(selected.parameters.code || "")}
-                  onChange={(value) => updateSelected({ parameters: { ...selected.parameters, code: value || "" } })}
-                />
-              ) : (
-                <label className="field">
-                  Parameters JSON
-                  <textarea
-                    rows={12}
-                    value={JSON.stringify(selected.parameters, null, 2)}
-                    onChange={(e) => {
-                      try {
-                        updateSelected({ parameters: JSON.parse(e.target.value) });
-                      } catch {
-                        setMessage("Parameters must be valid JSON");
-                      }
-                    }}
+                // "nokey" stops React Flow from handling Space and Backspace typed in the editor.
+                <div className="nokey">
+                  <Editor
+                    height="240px"
+                    theme="vs-dark"
+                    defaultLanguage="python"
+                    value={String(selected.parameters.code || "")}
+                    onChange={(value) => updateSelected({ parameters: { ...selected.parameters, code: value || "" } })}
                   />
-                </label>
+                </div>
+              ) : (
+                <ParametersEditor key={selected.id} value={selected.parameters} onChange={(parameters) => updateSelected({ parameters })} />
               )}
               {selectedSpec && <p className="muted">{selectedSpec.description}</p>}
             </>
           )}
+          <TriggerPanel triggers={triggers} busy={busy} onRotate={() => void rotateSecret()} />
           <h3>Workflow settings</h3>
           <label className="field">Name<input value={definition.name} onChange={(e) => setDefinition({ ...definition, name: e.target.value })} /></label>
           <label className="field">Timeout seconds<input type="number" value={definition.settings.timeoutSeconds || 300} onChange={(e) => setDefinition({ ...definition, settings: { ...definition.settings, timeoutSeconds: Number(e.target.value) } })} /></label>

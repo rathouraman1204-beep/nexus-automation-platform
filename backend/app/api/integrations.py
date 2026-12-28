@@ -12,6 +12,7 @@ from app.db import get_db, utcnow
 from app.deps import get_current_user, get_membership
 from app.integrations.registry import get_connector, list_connectors
 from app.models import Credential, OAuthState, User
+from app.rls import bind_user
 from app.security import encrypt_payload
 from app.services.audit import write_audit
 
@@ -96,6 +97,12 @@ def oauth_callback(code: str = Query(...), state: str = Query(...), db: Session 
     if row is None or row.consumed_at is not None or row.expires_at < utcnow():
         raise HTTPException(status_code=400, detail="Invalid OAuth state")
     row.consumed_at = utcnow()
+    db.commit()
+    owner = db.get(User, row.user_id)
+    if owner is None or not owner.is_active:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    bind_user(db, owner.id)
+    get_membership(row.workspace_id, owner, db, "admin")
     connector = get_connector(row.integration_key)
     if connector is None:
         raise HTTPException(status_code=400, detail="Unknown integration")

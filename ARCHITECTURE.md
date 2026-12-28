@@ -41,7 +41,7 @@ Worker process
     |-- Agent runtime
     |-- Scheduler
     |-- Connector HTTP clients
-    '-- Code sandbox subprocess
+    '-- Code sandbox (rootless container)
 ```
 
 A single-node install runs API and worker on one machine. A larger install runs one or more API processes, webhook-capable API replicas, and one or more workers. Only the scheduler leader enqueues due schedules; leadership uses a Redis lock.
@@ -125,10 +125,10 @@ Draft and published versions are separate. Manual tests run the draft. Productio
 4. Each node receives a list of items. Output items are stored on the node run and passed downstream.
 5. After every node, the engine checkpoints status, input, output, logs, and timing.
 6. Failures apply the node retry policy, then fail the execution unless an error path exists.
-7. Cancellation flips a durable flag. The engine checks it between nodes and during waits.
+7. Cancellation flips a durable flag. The engine checks it between nodes and while a code container runs. The workflow's `timeoutSeconds` is checked at the same points.
 8. Approval nodes persist a waiting checkpoint and release the worker. Approval resumes the same execution.
 
-Loops are bounded by `maxLoopIterations`. The engine rejects graphs that exceed the configured node or item limits.
+A Loop node sends one item at a time to its `loop` output, then sends all items to `done`. Items connected back to the loop replace the `done` items. Loops are bounded by `maxLoopIterations`. The engine rejects graphs that exceed the configured node or item limits.
 
 Default ready-node order is topological, then canvas position (top to bottom, then left to right) so runs are deterministic.
 
@@ -206,7 +206,7 @@ Executions, node runs, and logs are queryable. Application logs redact tokens, p
 - PostgreSQL stores durable state. Redis is not the source of truth for executions.
 - React Flow is the canvas library; NEXUS owns node chrome, inspectors, and interaction design.
 - LangGraph is not a runtime dependency. The agent loop is implemented in NEXUS so checkpointing, approvals, and tool permissions stay aligned with the workflow engine. The design follows the same checkpoint and interrupt ideas described in public LangGraph docs.
-- User code runs in a subprocess with a time limit, memory-oriented ulimit where the OS allows, no inherited environment secrets, and a restricted import allowlist.
+- User code runs in a rootless container with no network, a read-only filesystem, no environment secrets, and CPU, memory, process, time, and output limits.
 
 ## Out of scope for this foundation
 

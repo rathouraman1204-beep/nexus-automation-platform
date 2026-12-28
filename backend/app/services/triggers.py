@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from datetime import timedelta
+import hashlib
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
+from croniter import croniter
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -13,8 +16,31 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import get_settings
 from app.db import new_id, utcnow
 from app.models import EventRecord, EventRegistration, PollJob, Workflow, WorkflowExecution
-from app.queue import enqueue
+from app.queue import enqueue, run_inline
 from app.security import assert_safe_url
+
+
+IDEMPOTENCY_KEY_MAX = 200
+_HASHED_KEY_PREFIX = "sha256:"
+
+
+def normalize_idempotency_key(key: str | None) -> str | None:
+    """Return a key that fits the column. Keys that cannot be stored as sent are hashed."""
+    if not key:
+        return None
+    encoded = key.encode("utf-8", "surrogatepass")
+    storable = len(key) <= IDEMPOTENCY_KEY_MAX and "\x00" not in key and encoded.decode("utf-8", "replace") == key
+    # The prefix is reserved so a short key can never equal the hash of a long one.
+    if storable and not key.startswith(_HASHED_KEY_PREFIX):
+        return key
+    return _HASHED_KEY_PREFIX + hashlib.sha256(encoded).hexdigest()
+
+
+def next_schedule_time(cron: str, timezone_name: str | None, after: datetime) -> datetime:
+    """Next run in UTC for a cron expression read in the workflow's timezone."""
+    name = timezone_name or "UTC"
+    zone = timezone.utc if name == "UTC" else ZoneInfo(name)
+    return croniter(cron, after.astimezone(zone)).get_next(datetime).astimezone(timezone.utc)
 
 
 def _extract_items(payload: Any, items_path: str) -> list[dict[str, Any]]:
@@ -76,7 +102,7 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
     started = []
     if fresh:
         workflow = db.get(Workflow, job.workflow_id)
-        if workflow and workflow.published_version_id:
+        if workflow and workflow.workspace_id == job.workspace_id and workflow.published_version_id:
             execution = WorkflowExecution(
                 workspace_id=job.workspace_id,
                 workflow_id=workflow.id,
@@ -92,10 +118,9 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
 
 
 def dispatch_executions(db: Session, execution_ids: list[str]) -> None:
-    settings = get_settings()
     for execution_id in execution_ids:
         queued = enqueue({"type": "workflow", "execution_id": execution_id})
-        if settings.nexus_inline_worker or not queued:
+        if run_inline(queued):
             from uuid import UUID
 
             from app.engine.runtime import execute_workflow
@@ -162,6 +187,7 @@ def accept_event(
     payload: dict[str, Any],
     idempotency_key: str | None = None,
 ) -> EventRecord:
+    idempotency_key = normalize_idempotency_key(idempotency_key)
     if idempotency_key:
         existing = _event_by_idempotency_key(db, registration.id, idempotency_key)
         if existing is not None:
@@ -188,7 +214,7 @@ def accept_event(
         return _mark_duplicate(existing)
 
     record = stored
-    if workflow is None or workflow.published_version_id is None:
+    if workflow is None or workflow.workspace_id != registration.workspace_id or workflow.published_version_id is None:
         record.status = "rejected"
         return record
     execution = WorkflowExecution(

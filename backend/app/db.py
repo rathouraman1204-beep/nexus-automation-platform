@@ -29,8 +29,20 @@ class TimestampMixin:
 
 
 settings = get_settings()
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, pool_pre_ping=True, connect_args=connect_args)
+
+
+def _engine_options(url: str) -> dict:
+    if url.startswith("sqlite"):
+        return {"connect_args": {"check_same_thread": False}}
+    return {
+        "connect_args": {"connect_timeout": 10},
+        "pool_size": settings.nexus_db_pool_size,
+        "max_overflow": settings.nexus_db_max_overflow,
+        "pool_recycle": 1800,
+    }
+
+
+engine = create_engine(settings.database_url, pool_pre_ping=True, **_engine_options(settings.database_url))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
@@ -44,6 +56,5 @@ def get_db() -> Generator:
 
 def reconfigure_engine(url: str) -> None:
     global engine, SessionLocal
-    connect = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    engine = create_engine(url, pool_pre_ping=True, connect_args=connect)
+    engine = create_engine(url, pool_pre_ping=True, **_engine_options(url))
     SessionLocal.configure(bind=engine)

@@ -5,7 +5,11 @@ Security is a release requirement. This document describes the controls implemen
 ## Authentication
 
 - Passwords are hashed with Argon2id. Plaintext passwords are never stored or logged.
-- Sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`.
+- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`. Local auth is off unless `NEXUS_ALLOW_LOCAL_AUTH=true` is set in a `development`, `local`, or `test` environment.
+- Production requires Supabase. Missing or invalid auth configuration stops startup and rejects requests.
+- Supabase access tokens are accepted after verifying the JWKS signature, issuer, audience, expiry, subject, and role.
+- Authorization uses the verified subject and workspace membership. User-editable metadata is never used for authorization; it only seeds the initial display name.
+- Unverified Supabase accounts cannot load workspace APIs.
 - Tokens are sent as `Authorization: Bearer` and are not written to application logs.
 - Inactive users cannot authenticate.
 
@@ -15,6 +19,8 @@ Security is a release requirement. This document describes the controls implemen
 - Roles: `owner`, `admin`, `editor`, `viewer`.
 - Viewers can read. Editors can change workflows and agents. Admins manage credentials and members. Owners manage workspace deletion foundations.
 - Resource lookups are scoped by workspace. A valid UUID from another workspace returns not found.
+- On PostgreSQL, authenticated requests run as the restricted `nexus_rls` role. Row-level security limits workspace tables to the selected workspace of a current member.
+- Supabase browser roles have no access to any NEXUS table. The browser uses Supabase only for sign-in, and all data goes through the API.
 - Tool execution checks the agent's permission set before the tool runs.
 
 ## Credential protection
@@ -35,9 +41,12 @@ Security is a release requirement. This document describes the controls implemen
 
 ## Webhooks
 
-- Production webhook URLs contain an unguessable path token.
+- Webhook URLs contain an unguessable path token.
+- Every webhook request needs a valid HMAC-SHA256 signature of the raw body, in every environment. Missing, malformed, and wrong signatures return 401.
 - Publish generates a webhook secret, returns it once, and stores a keyed hash plus a Fernet-encrypted copy. The encrypted copy is used only to verify HMAC-SHA256 against the raw request body. The plaintext secret is not stored, logged, or returned again.
-- Unsigned development hooks are rejected in production unless the registration explicitly uses a shared secret.
+- An editor can rotate the secret. The old one stops working immediately, the new one is returned once, and the rotation is audited.
+- Registrations created before signatures were required have no usable secret. They reject every request until the secret is rotated or the workflow is republished.
+- Event trigger URLs are not signed. Their unguessable token is the only protection, so treat them as secrets.
 - Webhook payloads are size-limited.
 
 ## SSRF protection
@@ -68,6 +77,8 @@ User code runs only when the container runtime is verified rootless. A reachable
 - `no-new-privileges`
 - Unprivileged user `65534`
 - CPU, memory, and process limits
+- Containers are stopped and removed on timeout, cancellation, or excess output
+- Output is capped while it streams
 - No host credentials, no Docker socket, and no extra mounts
 - Default runtime seccomp filter
 
@@ -115,7 +126,7 @@ Connectors request the minimum OAuth scopes needed for the implemented actions. 
 ## Residual risks
 
 - Container isolation is weaker than a dedicated VM or gVisor. AppArmor profile enforcement depends on the host.
-- Webhook requests without a valid HMAC signature are rejected. Callers must sign the raw body with the secret shown once at publish time.
+- Webhook requests without a valid HMAC signature are rejected. Callers must sign the raw body with the secret shown once when it is issued.
 - A stolen `NEXUS_ENCRYPTION_KEY` decrypts stored credentials.
 - Self-hosted operators control TLS, backups, and host hardening.
 - Live third-party behavior depends on provider APIs and granted scopes.

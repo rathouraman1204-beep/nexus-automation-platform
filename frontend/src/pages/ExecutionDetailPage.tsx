@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Detail = {
@@ -15,7 +16,7 @@ type Detail = {
 
 export function ExecutionDetailPage() {
   const { executionId } = useParams();
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [data, setData] = useState<Detail | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -26,6 +27,20 @@ export function ExecutionDetailPage() {
   }
 
   useEffect(() => { load().catch((err: Error) => setError(err.message)); }, [workspaceId, executionId]);
+
+  useEffect(() => {
+    if (!workspaceId || !executionId || !data || !["queued", "running"].includes(data.status)) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api<Detail>(`/api/workspaces/${workspaceId}/executions/${executionId}`)
+        .then((next) => { if (active) setData(next); })
+        .catch((err: Error) => { if (active) setError(err.message); });
+    }, 1500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [data, workspaceId, executionId]);
 
   async function retry() {
     if (!workspaceId || !executionId) return;

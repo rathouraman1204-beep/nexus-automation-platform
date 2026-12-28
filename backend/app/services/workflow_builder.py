@@ -50,6 +50,10 @@ def heuristic_plan(prompt: str) -> dict[str, Any]:
     else:
         nodes.append(_node("trigger", "trigger.manual", "Manual Trigger", 80, 180))
 
+    def link(source: str, target: str) -> None:
+        # A condition node has no "main" output.
+        connections.append(_connect(source, target, "true" if source == "condition" else "main"))
+
     last = "trigger"
     x = 340
     if any(word in text for word in ["extract", "invoice", "summar", "classify", "ai", "parse"]):
@@ -75,17 +79,17 @@ def heuristic_plan(prompt: str) -> dict[str, Any]:
                 },
             )
         )
-        connections.append(_connect(last, "extract"))
+        link(last, "extract")
         last = "extract"
         x += 260
     if "condition" in text or "if " in text:
         nodes.append(_node("condition", "logic.if", "Condition", x, 180, {"field": "amount", "operator": "gt", "value": 0}))
-        connections.append(_connect(last, "condition"))
+        link(last, "condition")
         last = "condition"
         x += 260
     if "sheet" in text:
         nodes.append(_node("sheets", "app.action", "Save to Sheets", x, 120, {"integration": "google_sheets", "action": "append_row"}))
-        connections.append(_connect(last, "sheets", "true" if last == "condition" else "main"))
+        link(last, "sheets")
         required.append("google_sheets")
         last = "sheets"
         x += 260
@@ -93,22 +97,22 @@ def heuristic_plan(prompt: str) -> dict[str, Any]:
         integration = "slack" if "slack" in text and "telegram" not in text else "telegram"
         action = "post_message" if integration == "slack" else "send_message"
         nodes.append(_node("notify", "app.action", "Notify", x, 180, {"integration": integration, "action": action, "text": "NEXUS workflow notification"}))
-        connections.append(_connect(last, "notify"))
+        link(last, "notify")
         required.append(integration)
         last = "notify"
         x += 260
     if "http" in text or "api" in text:
         nodes.append(_node("http", "http.request", "HTTP Request", x, 180, {"method": "GET", "url": "https://example.com"}))
-        connections.append(_connect(last, "http"))
+        link(last, "http")
         last = "http"
         x += 260
     if "approv" in text or INVOICE_HINT.search(prompt):
         nodes.append(_node("approval", "util.approval", "Approval", x, 180, {"message": "Approve generated action"}))
-        connections.append(_connect(last, "approval"))
+        link(last, "approval")
         last = "approval"
         x += 260
     nodes.append(_node("result", "util.output", "Execution Result", x, 180, {"label": "generated"}))
-    connections.append(_connect(last, "result"))
+    link(last, "result")
     required = sorted(set(required))
     definition = {
         "schema": "nexus.workflow",

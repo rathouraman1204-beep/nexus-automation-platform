@@ -1,3 +1,4 @@
+import hashlib
 import os
 import threading
 from uuid import UUID
@@ -77,6 +78,30 @@ def test_duplicate_events_do_not_start_a_second_execution(auth_client):
         assert db.query(WorkflowExecution).filter(WorkflowExecution.workflow_id == UUID(workflow_id)).count() == 1
     finally:
         db.close()
+
+
+def test_unusual_idempotency_keys_are_stored_without_errors_or_collisions(auth_client):
+    workflow_id = _publish(auth_client, "Event keys", _event_definition())
+    info = auth_client.get(f"/api/workspaces/{auth_client.workspace_id}/workflows/{workflow_id}/triggers")
+    token = info.json()["event"]["url"].rsplit("/", 1)[-1]
+    long_key = "k" * 200 + "a"
+    hashed = "sha256:" + hashlib.sha256(long_key.encode()).hexdigest()
+    # The last two match in their first 200 characters or equal another key's stored hash.
+    keys = ["k" * 200, long_key, "k" * 200 + "b", "k" * 5000, hashed]
+    executions = set()
+    for key in keys:
+        first = auth_client.post(f"/events/{token}", json={"value": 1}, headers={"Idempotency-Key": key})
+        again = auth_client.post(f"/events/{token}", json={"value": 1}, headers={"Idempotency-Key": key})
+        assert first.status_code == 200, first.text
+        assert first.json()["duplicate"] is False
+        assert again.json()["duplicate"] is True
+        assert again.json()["executionId"] == first.json()["executionId"]
+        executions.add(first.json()["executionId"])
+    assert len(executions) == len(keys)
+    for body in (b'{"id": "' + b"z" * 300 + b'"}', b'{"id": "a\\u0000b"}', b'{"id": "\\ud800"}'):
+        first, again = (auth_client.post(f"/events/{token}", content=body) for _ in range(2))
+        assert first.status_code == 200, first.text
+        assert again.json()["duplicate"] is True
 
 
 def test_worker_consumes_recovered_queued_execution(auth_client):

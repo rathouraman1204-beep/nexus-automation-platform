@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 import type { Workflow } from "../types";
 
 export function WorkflowsPage() {
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
   const [items, setItems] = useState<Workflow[] | null>(null);
   const [error, setError] = useState("");
@@ -56,12 +57,16 @@ export function WorkflowsPage() {
 
   async function importFile(file: File) {
     if (!workspaceId) return;
-    const definition = JSON.parse(await file.text());
-    const imported = await api<Workflow>(`/api/workspaces/${workspaceId}/workflows/import`, {
-      method: "POST",
-      body: JSON.stringify({ definition }),
-    });
-    navigate(`/workflows/${imported.id}`);
+    try {
+      const definition = JSON.parse(await file.text());
+      const imported = await api<Workflow>(`/api/workspaces/${workspaceId}/workflows/import`, {
+        method: "POST",
+        body: JSON.stringify({ definition }),
+      });
+      navigate(`/workflows/${imported.id}`);
+    } catch (err) {
+      setError(err instanceof SyntaxError ? "This file is not valid JSON" : err instanceof Error ? err.message : "Import failed");
+    }
   }
 
   if (error) return <ErrorState message={error} />;

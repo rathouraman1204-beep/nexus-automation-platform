@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type AgentDetail = {
@@ -19,11 +20,12 @@ type AgentDetail = {
 
 export function AgentDetailPage() {
   const { agentId } = useParams();
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
   const [agent, setAgent] = useState<AgentDetail | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [reply, setReply] = useState("");
+  const [chatError, setChatError] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ role: string; content: string }[]>([]);
 
@@ -59,13 +61,22 @@ export function AgentDetailPage() {
   async function chat(event: FormEvent) {
     event.preventDefault();
     if (!workspaceId || !agent) return;
+    setChatError("");
+    try {
+      await send(workspaceId, agent.id);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "Message failed");
+    }
+  }
+
+  async function send(workspaceId: string, agentId: string) {
     const result = await api<{ conversationId: string; status: string; output?: { text: string }; error?: string }>(
-      `/api/workspaces/${workspaceId}/agents/${agent.id}/chat`,
+      `/api/workspaces/${workspaceId}/agents/${agentId}/chat`,
       { method: "POST", body: JSON.stringify({ message, conversation_id: conversationId }) },
     );
     setConversationId(result.conversationId);
     setReply(result.output?.text || result.error || result.status);
-    const rows = await api<{ role: string; content: string }[]>(`/api/workspaces/${workspaceId}/agents/${agent.id}/conversations/${result.conversationId}`);
+    const rows = await api<{ role: string; content: string }[]>(`/api/workspaces/${workspaceId}/agents/${agentId}/conversations/${result.conversationId}`);
     setHistory(rows);
     setMessage("");
     await load();
@@ -107,6 +118,7 @@ export function AgentDetailPage() {
         </div>
         <form onSubmit={chat}>
           <label className="field">Message<textarea rows={3} value={message} onChange={(e) => setMessage(e.target.value)} /></label>
+          {chatError && <p className="badge bad" role="alert">{chatError}</p>}
           <button className="btn primary">Send</button>
         </form>
         <h3>Recent activity</h3>

@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -27,6 +28,18 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    supabase_user_id: Mapped[Optional[UUID]] = mapped_column(Uuid, unique=True, nullable=True, index=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Profile(Base, TimestampMixin):
+    """Client-facing projection of a user. PostgreSQL keeps it in sync with users."""
+
+    __tablename__ = "profiles"
+
+    id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str] = mapped_column(String(200))
 
 
 class Workspace(Base, TimestampMixin):
@@ -391,7 +404,9 @@ class EventRegistration(Base):
 
 class EventRecord(Base):
     __tablename__ = "event_records"
-    __table_args__ = (UniqueConstraint("registration_id", "idempotency_key"),)
+    __table_args__ = (
+        Index("ix_event_records_registration_idempotency", "registration_id", "idempotency_key", unique=True),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
     workspace_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("workspaces.id"), index=True)

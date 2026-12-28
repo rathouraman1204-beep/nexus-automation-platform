@@ -2,7 +2,7 @@
 
 NEXUS is an original, AI-native workflow automation and agent orchestration platform. It combines a visual workflow builder, a durable execution engine, application integrations, AI agents, multi-agent teams, and natural-language workflow generation.
 
-NEXUS is designed for self-hosted use today and for growth into a multi-tenant commercial service. It is an independent product. It is not a fork of n8n, Make, Zapier, Activepieces, or any other automation platform.
+NEXUS runs locally with Docker Compose, or in production with Supabase sign-in and database, and is designed for growth into a multi-tenant commercial service. It is an independent product. It is not a fork of n8n, Make, Zapier, Activepieces, or any other automation platform.
 
 ## What works in this repository
 
@@ -11,7 +11,7 @@ This repository contains a working application, not a mockup:
 - Authenticated workspaces with role-based membership
 - Visual Workflow Studio with a persisted graph, undo/redo, import/export, save, publish, test, and manual run
 - A real execution engine: validation, dependency planning, branching, bounded loops, retries, timeouts, cancellation, webhook triggers, scheduled triggers, and durable history
-- Isolated subprocess execution for user code
+- User code runs only in a verified rootless container and fails closed when none is available
 - Integration hub with credentialed connectors for Gmail, Google Drive, Google Sheets, Telegram, GitHub, Slack, Discord, Notion, generic REST, and generic webhooks
 - Encrypted credential storage; secrets are never returned to the browser
 - Agent Studio and an executable agent runtime with tools, memory, iteration limits, token tracking, and human approval
@@ -61,6 +61,8 @@ python3 -c "from cryptography.fernet import Fernet; print('NEXUS_ENCRYPTION_KEY=
 
 The Fernet command requires the backend virtualenv from step 4. You can also generate the encryption key after installing backend dependencies.
 
+`.env.example` sets `NEXUS_ALLOW_LOCAL_AUTH=true` for local development. Local auth is opt-in, and the API refuses to start when neither this setting nor Supabase is configured.
+
 3. Start PostgreSQL and Redis, then create a database:
 
 ```bash
@@ -101,6 +103,8 @@ Open `http://localhost:5173`. The Vite dev server proxies `/api` and `/hooks` to
 
 6. Register the first account. The first user receives a personal workspace.
 
+For the hosted preview, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` on the frontend. See [DEPLOYMENT.md](DEPLOYMENT.md). Do not commit `.env` or `.env.local`.
+
 ## Docker Compose
 
 ```bash
@@ -109,7 +113,9 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The UI is served at `http://localhost:8080`. The API is available at `http://localhost:8000`.
+The UI is served at `http://localhost:8080`. The API is available at `http://localhost:8000`. The API container applies the Alembic migrations, and the worker waits up to five minutes for them.
+
+Compose is for development and evaluation. It uses local accounts and a local PostgreSQL container. Its containers have no nested container runtime, so Python code nodes fail with a clear error there. To use code nodes, run the worker directly on a host with rootless Podman or Docker.
 
 ## Tests
 
@@ -146,18 +152,11 @@ See [.env.example](.env.example) for the full placeholder list.
 
 ## Deployment
 
-Production deployment uses the same containers as Compose, with:
+Production (`NEXUS_ENV=production`) requires a Supabase project for sign-in and for the PostgreSQL database. Local accounts are disabled, and the API and worker refuse to start without valid Supabase settings. The Compose file does not work in this mode, because it points at its own local database.
 
-- TLS terminated at a reverse proxy
-- PostgreSQL and Redis on a private network
-- Unique `NEXUS_SECRET_KEY` and `NEXUS_ENCRYPTION_KEY`
-- `NEXUS_ENV=production`
-- `NEXUS_PUBLIC_URL` set to the public HTTPS origin
-- OAuth redirect URIs registered for that origin
-- Worker process running beside the API
-- Database migrations applied before the new API starts
+[DEPLOYMENT.md](DEPLOYMENT.md) covers the hosted setup on Render, Supabase, and Vercel. To run the same API and worker containers on your own servers, follow [Self-hosted production](DEPLOYMENT.md#self-hosted-production).
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for the deployment checklist. This release is a functional self-hosted foundation. It is not claimed as a hardened multi-region SaaS.
+This release is a functional foundation. It is not claimed as a hardened multi-region SaaS.
 
 ## Documentation
 

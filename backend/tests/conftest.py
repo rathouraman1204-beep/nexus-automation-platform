@@ -15,6 +15,10 @@ os.environ["NEXUS_ALLOW_MOCK_INTEGRATIONS"] = "true"
 os.environ["NEXUS_MOCK_INTEGRATION_URL"] = "http://127.0.0.1:8099"
 os.environ["NEXUS_INLINE_WORKER"] = "true"
 os.environ["NEXUS_PUBLIC_URL"] = "http://localhost:8000"
+# Existing tests sign in with local accounts. Production disables this path.
+os.environ["NEXUS_ALLOW_LOCAL_AUTH"] = "true"
+for _name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_JWKS_URL", "SUPABASE_JWT_ISSUER"):
+    os.environ[_name] = ""
 
 
 def _database_name(url: str) -> str:

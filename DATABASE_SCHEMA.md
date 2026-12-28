@@ -42,10 +42,16 @@ workspaces 1---* agent_teams
 | --- | --- | --- |
 | id | uuid pk | |
 | email | citext unique | Login identifier |
-| password_hash | text | Argon2id |
+| password_hash | text | Argon2id. Supabase-provisioned users store the unusable marker `!supabase`. |
 | display_name | text | |
 | is_active | boolean | |
+| supabase_user_id | uuid unique | Mapped from the verified Supabase `sub` claim |
+| email_verified | boolean | Local accounts default to verified; Supabase accounts require confirmation |
 | created_at / updated_at | timestamptz | |
+
+`profiles` is a one-to-one projection of `users` (`id`, `email`, `display_name`) kept in sync by PostgreSQL triggers.
+
+Row-level security is enabled on every table in this schema by Alembic revision `e7b3d2c19a40`. When this database is hosted on Supabase, `supabase/migrations/20261227181000_nexus_schema_rls.sql` adds the Supabase provisioning trigger and removes all table access from the `anon` and `authenticated` roles.
 
 ### workspaces
 
@@ -313,7 +319,7 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | workflow_id | uuid fk | |
 | path_token | text unique | Unguessable public path |
 | secret_hash | text | HMAC secret hash |
-| encrypted_secret | bytea null | Fernet ciphertext used only to verify webhook HMAC |
+| encrypted_secret | bytea null | Fernet ciphertext used only to verify webhook HMAC. Null on older rows, which reject requests until rotated. |
 | is_active | boolean | |
 | created_at | timestamptz | |
 
@@ -356,7 +362,7 @@ Indexes: `(workspace_id, created_at desc)`, `(status)`, `(workflow_id, created_a
 | workflow_id | uuid fk | |
 | execution_id | uuid null | |
 | payload | jsonb | |
-| idempotency_key | text null | Unique per registration when present |
+| idempotency_key | text null | Unique per registration when present. Keys over 200 characters are stored as `sha256:<hex>`. |
 | status | text | |
 | created_at | timestamptz | |
 
@@ -444,4 +450,4 @@ Workspace-scoped key/value storage used by storage nodes.
 
 ## Tenant isolation
 
-API data access goes through workspace-scoped queries. Foreign keys prevent a node, credential, or execution from pointing at another workspace's parent without failing application checks. Database row-level security can be added later; the current foundation enforces isolation in the service layer and tests it.
+API data access goes through workspace-scoped queries. Foreign keys prevent a node, credential, or execution from pointing at another workspace's parent without failing application checks. PostgreSQL row-level security enforces the same boundary for authenticated API requests through the `nexus_rls` role.

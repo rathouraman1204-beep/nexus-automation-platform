@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, getWorkspaceId } from "../api";
+import { api } from "../api";
+import { useWorkspaceId } from "../auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from "../components/Status";
 
 type Overview = {
@@ -14,7 +15,7 @@ type Overview = {
 export function OverviewPage() {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
-  const workspaceId = getWorkspaceId();
+  const workspaceId = useWorkspaceId();
 
   useEffect(() => {
     if (!workspaceId) return;

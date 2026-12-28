@@ -36,6 +36,11 @@ export type Workflow = {
   updatedAt: string;
 };
 
+export type WorkflowTriggers = {
+  webhook: { url: string; active: boolean; hasSecret: boolean; secretHint: string } | null;
+  event: { url: string; active: boolean } | null;
+};
+
 export type NodeCatalogItem = {
   type: string;
   name: string;

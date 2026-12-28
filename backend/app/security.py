@@ -11,7 +11,7 @@ from uuid import UUID
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import get_settings
@@ -43,9 +43,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    if not password_hash or password_hash.startswith("!"):
+        return False
     try:
         return password_hasher.verify(password_hash, password)
-    except VerifyMismatchError:
+    except (VerificationError, InvalidHashError):
         return False
 
 
@@ -88,7 +90,7 @@ def create_access_token(user_id: UUID, email: str) -> str:
 
 def decode_access_token(token: str) -> dict[str, Any]:
     settings = get_settings()
-    return jwt.decode(token, settings.nexus_secret_key, algorithms=["HS256"])
+    return jwt.decode(token, settings.nexus_secret_key, algorithms=["HS256"], options={"require": ["exp", "sub"]})
 
 
 def hash_secret(value: str) -> str:
@@ -99,7 +101,8 @@ def hash_secret(value: str) -> str:
 def verify_hmac(secret: str, body: bytes, signature: str) -> bool:
     digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     provided = signature.removeprefix("sha256=")
-    return hmac.compare_digest(digest, provided)
+    # compare_digest raises TypeError for non-ASCII text, so compare bytes.
+    return hmac.compare_digest(digest.encode(), provided.encode("utf-8", "surrogatepass"))
 
 
 def redact(value: Any) -> Any:
