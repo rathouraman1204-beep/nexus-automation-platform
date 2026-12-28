@@ -2,18 +2,20 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import get_current_user, get_membership
 from app.models import Agent, User, Workflow, WorkflowExecution, Workspace, WorkspaceMembership
 from app.queue import redis_ok
+from app.rls import current_context
 
 router = APIRouter(tags=["workspaces"])
 
 
 class WorkspaceUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=200)
     settings: dict | None = None
 
 
@@ -105,17 +107,24 @@ def members(workspace_id: UUID, user: User = Depends(get_current_user), db: Sess
 @router.post("/workspaces/{workspace_id}/members")
 def add_member(workspace_id: UUID, body: MemberBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_membership(workspace_id, user, db, "admin")
-    member = db.query(User).filter(User.email == body.email.lower()).one_or_none()
-    if member is None:
+    email = body.email.strip().lower()
+    if current_context(db) is not None:
+        member_id = db.execute(text("SELECT nexus_private.find_user_by_email(:email)"), {"email": email}).scalar()
+    else:
+        member = db.query(User).filter(User.email == email, User.is_active.is_(True)).one_or_none()
+        member_id = member.id if member else None
+    if member_id is None:
         raise HTTPException(status_code=404, detail="User must register before joining a workspace")
     existing = (
         db.query(WorkspaceMembership)
-        .filter(WorkspaceMembership.workspace_id == workspace_id, WorkspaceMembership.user_id == member.id)
+        .filter(WorkspaceMembership.workspace_id == workspace_id, WorkspaceMembership.user_id == member_id)
         .one_or_none()
     )
     if existing:
+        if existing.role == "owner":
+            raise HTTPException(status_code=403, detail="The workspace owner role cannot be changed")
         existing.role = body.role
     else:
-        db.add(WorkspaceMembership(workspace_id=workspace_id, user_id=member.id, role=body.role))
+        db.add(WorkspaceMembership(workspace_id=workspace_id, user_id=member_id, role=body.role))
     db.commit()
     return {"ok": True}

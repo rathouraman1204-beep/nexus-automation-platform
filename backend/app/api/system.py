@@ -28,8 +28,8 @@ def health(db: Session = Depends(get_db)):
         "sandbox": isolation_capabilities(),
         "userCodeRequiresContainer": True,
         "auth": {
-            "local": settings.nexus_allow_local_auth,
-            "supabase": bool(settings.supabase_url.strip()),
+            "local": settings.local_auth_enabled and not settings.auth_config_errors(),
+            "supabase": settings.supabase_enabled and not settings.auth_config_errors(),
         },
     }
 

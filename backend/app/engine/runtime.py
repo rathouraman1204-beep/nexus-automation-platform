@@ -70,7 +70,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
     from app.models import WorkflowVersion
 
     version = db.get(WorkflowVersion, execution.workflow_version_id)
-    if version is None:
+    if version is None or version.workspace_id != execution.workspace_id or version.workflow_id != execution.workflow_id:
         execution.status = "failed"
         execution.error = "Workflow version missing"
         execution.finished_at = utcnow()
@@ -98,7 +98,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
 
     existing_runs = {
         run.node_key: run
-        for run in db.query(ExecutionNodeRun).filter(ExecutionNodeRun.execution_id == execution.id).all()
+        for run in db.query(ExecutionNodeRun).filter(ExecutionNodeRun.execution_id == execution.id, ExecutionNodeRun.workspace_id == execution.workspace_id).all()
     }
     for run in existing_runs.values():
         if run.status == "succeeded" and run.output:
@@ -196,6 +196,7 @@ def execute_workflow(db: Session, execution_id: UUID) -> WorkflowExecution:
                     db.query(ApprovalRequest)
                     .filter(
                         ApprovalRequest.execution_id == execution.id,
+                        ApprovalRequest.workspace_id == execution.workspace_id,
                         ApprovalRequest.node_key == node_id,
                     )
                     .order_by(ApprovalRequest.created_at.desc())

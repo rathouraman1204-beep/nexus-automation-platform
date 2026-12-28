@@ -12,6 +12,7 @@ from app.models import User, Workspace, WorkspaceMembership
 from app.rate_limit import enforce_rate_limit
 from app.security import create_access_token, hash_password, verify_password
 from app.services.audit import write_audit
+from app.supabase_jwt import clean_display_name
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -27,8 +28,16 @@ class LoginBody(BaseModel):
     password: str
 
 
+def _require_local_auth() -> None:
+    settings = get_settings()
+    if settings.auth_config_errors():
+        raise HTTPException(status_code=503, detail="Authentication is not configured")
+    if not settings.local_auth_enabled:
+        raise HTTPException(status_code=403, detail="Local authentication is disabled")
+
+
 def _slug(name: str) -> str:
-    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "workspace"
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "workspace"
     return f"{base}-{uuid4().hex[:6]}"
 
 
@@ -48,13 +57,14 @@ class ProfileBody(BaseModel):
 
 @router.post("/register")
 def register(body: RegisterBody, request: Request, db: Session = Depends(get_db)):
+    _require_local_auth()
     enforce_rate_limit(request, "auth", 20, 60)
     if db.query(User).filter(User.email == body.email.lower()).one_or_none():
         raise HTTPException(status_code=409, detail="Email already registered")
     user = User(email=body.email.lower(), password_hash=hash_password(body.password), display_name=body.display_name)
     db.add(user)
     db.flush()
-    workspace = Workspace(name=f"{body.display_name}'s workspace", slug=_slug(body.display_name), settings={})
+    workspace = Workspace(name=f"{body.display_name[:180]}'s workspace", slug=_slug(body.display_name), settings={})
     db.add(workspace)
     db.flush()
     db.add(WorkspaceMembership(workspace_id=workspace.id, user_id=user.id, role="owner"))
@@ -66,9 +76,10 @@ def register(body: RegisterBody, request: Request, db: Session = Depends(get_db)
 
 @router.post("/login")
 def login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
+    _require_local_auth()
     enforce_rate_limit(request, "auth", 20, 60)
     user = db.query(User).filter(User.email == body.email.lower()).one_or_none()
-    if user is None or not verify_password(body.password, user.password_hash):
+    if user is None or not user.is_active or user.supabase_user_id is not None or not verify_password(body.password, user.password_hash):
         write_audit(db, action="auth.login_failed", resource_type="user", resource_id=body.email.lower(), ip=request.client.host if request.client else None)
         db.commit()
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -95,7 +106,10 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
 
 @router.patch("/profile")
 def update_profile(body: ProfileBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    user.display_name = body.display_name
+    display_name = clean_display_name(body.display_name)
+    if not display_name:
+        raise HTTPException(status_code=422, detail="Display name is required")
+    user.display_name = display_name
     write_audit(db, action="auth.profile_update", resource_type="user", resource_id=str(user.id), actor_user_id=user.id)
     db.commit()
     db.refresh(user)

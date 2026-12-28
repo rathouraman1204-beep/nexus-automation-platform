@@ -10,6 +10,7 @@ from app import db as db_module
 from app.db import Base, SessionLocal
 from app.integrations.registry import CONNECTORS
 from app.models import Integration
+from app.rls import ensure_rls
 
 
 def seed_integrations() -> None:
@@ -37,7 +38,13 @@ async def lifespan(_: FastAPI):
     settings = get_settings()
     if settings.is_production and (settings.nexus_secret_key in {"", "dev-only-change-me"} or not settings.nexus_encryption_key):
         raise RuntimeError("Production requires NEXUS_SECRET_KEY and NEXUS_ENCRYPTION_KEY")
+    auth_errors = settings.auth_config_errors()
+    if auth_errors:
+        raise RuntimeError("Invalid authentication configuration: " + "; ".join(auth_errors))
+    if settings.is_production and db_module.engine.dialect.name != "postgresql":
+        raise RuntimeError("Production requires PostgreSQL")
     Base.metadata.create_all(bind=db_module.engine)
+    ensure_rls(db_module.engine)
     seed_integrations()
     yield
 

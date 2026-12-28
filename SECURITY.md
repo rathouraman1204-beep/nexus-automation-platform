@@ -5,9 +5,10 @@ Security is a release requirement. This document describes the controls implemen
 ## Authentication
 
 - Passwords are hashed with Argon2id. Plaintext passwords are never stored or logged.
-- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`.
-- When Supabase is configured, the API also accepts Supabase access tokens after verifying the JWKS signature, issuer, audience, expiry, and subject.
-- Authorization uses the verified subject and workspace membership. User-editable metadata is ignored.
+- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`. Local auth is available only in development and test, and is off by default when Supabase is configured.
+- Production requires Supabase. Missing or invalid auth configuration stops startup and rejects requests.
+- Supabase access tokens are accepted after verifying the JWKS signature, issuer, audience, expiry, subject, and role.
+- Authorization uses the verified subject and workspace membership. User-editable metadata is never used for authorization; it only seeds the initial display name.
 - Unverified Supabase accounts cannot load workspace APIs.
 - Tokens are sent as `Authorization: Bearer` and are not written to application logs.
 - Inactive users cannot authenticate.
@@ -18,6 +19,8 @@ Security is a release requirement. This document describes the controls implemen
 - Roles: `owner`, `admin`, `editor`, `viewer`.
 - Viewers can read. Editors can change workflows and agents. Admins manage credentials and members. Owners manage workspace deletion foundations.
 - Resource lookups are scoped by workspace. A valid UUID from another workspace returns not found.
+- On PostgreSQL, authenticated requests run as the restricted `nexus_rls` role. Row-level security limits workspace tables to the selected workspace of a current member.
+- Supabase browser roles cannot read credentials, webhook secrets, event tokens, OAuth state, audit events, or `users`.
 - Tool execution checks the agent's permission set before the tool runs.
 
 ## Credential protection

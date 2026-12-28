@@ -144,5 +144,7 @@ button { cursor: pointer; }
   .execution-table { display: none; }
   .execution-cards { display: grid; gap: 10px; }
   .topbar, .spread, .row { width: 100%; }
-  .topbar .muted { white-space: nowrap; }
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .topbar .row { width: auto; min-width: 0; }
 }

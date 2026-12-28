@@ -18,11 +18,7 @@ export function OverviewPage() {
   const workspaceId = useWorkspaceId();
 
   useEffect(() => {
-    if (!workspaceId) {
-      setError("No workspace is loaded yet. If you just signed in, the API may be unavailable from this preview.");
-      return;
-    }
-    setError("");
+    if (!workspaceId) return;
     api<Overview>(`/api/workspaces/${workspaceId}/overview`)
       .then(setData)
       .catch((err: Error) => setError(err.message));

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.agents.providers import ProviderError, get_provider
 from app.agents.tools import BUILTIN_TOOLS, tool_schemas
 from app.db import utcnow
-from app.models import Agent, AgentExecution, AgentMemory, AgentMessage, AgentTeam, AgentTool, ApprovalRequest
+from app.models import Agent, AgentConversation, AgentExecution, AgentMemory, AgentMessage, AgentTeam, AgentTool, ApprovalRequest
 from app.nodes.base import NodeContext
 from app.security import redact
 
@@ -39,6 +39,10 @@ def run_agent(
 ) -> AgentExecution:
     if agent.status != "active":
         raise AgentRuntimeError("Agent is not active")
+    if conversation_id is not None:
+        conversation = db.get(AgentConversation, conversation_id)
+        if conversation is None or conversation.workspace_id != agent.workspace_id or conversation.agent_id != agent.id:
+            raise AgentRuntimeError("Conversation not found")
     execution = execution or AgentExecution(
         workspace_id=agent.workspace_id,
         agent_id=agent.id,
@@ -53,11 +57,11 @@ def run_agent(
     execution.status = "running"
     execution.started_at = execution.started_at or utcnow()
 
-    tools = db.query(AgentTool).filter(AgentTool.agent_id == agent.id).all()
+    tools = db.query(AgentTool).filter(AgentTool.agent_id == agent.id, AgentTool.workspace_id == agent.workspace_id).all()
     tool_keys = [tool.tool_key for tool in tools] or list((agent.permissions or {}).get("tools") or [])
     memories = (
         db.query(AgentMemory)
-        .filter(AgentMemory.agent_id == agent.id)
+        .filter(AgentMemory.agent_id == agent.id, AgentMemory.workspace_id == agent.workspace_id)
         .order_by(AgentMemory.created_at.desc())
         .limit(8)
         .all()
@@ -68,7 +72,7 @@ def run_agent(
     if conversation_id:
         prior = (
             db.query(AgentMessage)
-            .filter(AgentMessage.conversation_id == conversation_id)
+            .filter(AgentMessage.conversation_id == conversation_id, AgentMessage.workspace_id == agent.workspace_id)
             .order_by(AgentMessage.created_at.asc())
             .all()
         )
@@ -177,7 +181,7 @@ def _default_tool(db: Session, agent: Agent, name: str, args: dict[str, Any]) ->
     if name == "memory_read":
         rows = (
             db.query(AgentMemory)
-            .filter(AgentMemory.agent_id == agent.id)
+            .filter(AgentMemory.agent_id == agent.id, AgentMemory.workspace_id == agent.workspace_id)
             .order_by(AgentMemory.created_at.desc())
             .limit(10)
             .all()

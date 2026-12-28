@@ -42,14 +42,16 @@ workspaces 1---* agent_teams
 | --- | --- | --- |
 | id | uuid pk | |
 | email | citext unique | Login identifier |
-| password_hash | text | Argon2id. Supabase-provisioned users receive an unusable random hash. |
+| password_hash | text | Argon2id. Supabase-provisioned users store the unusable marker `!supabase`. |
 | display_name | text | |
 | is_active | boolean | |
 | supabase_user_id | uuid unique | Mapped from the verified Supabase `sub` claim |
 | email_verified | boolean | Local accounts default to verified; Supabase accounts require confirmation |
 | created_at / updated_at | timestamptz | |
 
-The hosted Supabase project also has a matching public schema with RLS. See `supabase/migrations/20261227181000_nexus_schema_rls.sql`. Profiles use `auth.users.id`. Membership checks use `auth.uid()`, never user metadata.
+`profiles` is a one-to-one projection of `users` (`id`, `email`, `display_name`) kept in sync by PostgreSQL triggers.
+
+Row-level security is enabled on every table in this schema by Alembic revision `e7b3d2c19a40`. When this database is hosted on Supabase, `supabase/migrations/20261227181000_nexus_schema_rls.sql` adds the Supabase provisioning trigger and read-only client policies to these same tables. Client policies map `auth.uid()` through `users.supabase_user_id`.
 
 ### workspaces
 

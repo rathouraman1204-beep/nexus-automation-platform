@@ -8,6 +8,7 @@ from app.db import get_db
 from app.models import EventRegistration, WebhookRegistration, Workflow, WorkflowExecution
 from app.queue import enqueue
 from app.rate_limit import enforce_rate_limit
+from app.rls import bind_system_workspace
 from app.security import decrypt_payload, verify_hmac
 from app.services.triggers import accept_event
 
@@ -41,8 +42,9 @@ async def receive_hook(path_token: str, request: Request, db: Session = Depends(
     if not verify_hmac(secret, body, signature):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
+    bind_system_workspace(db, hook.workspace_id)
     workflow = db.get(Workflow, hook.workflow_id)
-    if workflow is None or workflow.published_version_id is None:
+    if workflow is None or workflow.workspace_id != hook.workspace_id or workflow.published_version_id is None:
         raise HTTPException(status_code=400, detail="Workflow is not published")
     try:
         payload = json.loads(body.decode() or "{}")
@@ -87,6 +89,7 @@ async def receive_event(path_token: str, request: Request, db: Session = Depends
     if not isinstance(payload, dict):
         payload = {"value": payload}
     idempotency_key = request.headers.get("idempotency-key") or (str(payload.get("id")) if payload.get("id") else None)
+    bind_system_workspace(db, registration.workspace_id)
     record = accept_event(db, registration, payload, idempotency_key=idempotency_key)
     db.commit()
     if record.execution_id and record.status == "accepted" and not getattr(record, "duplicate", False):

@@ -50,7 +50,7 @@ def list_executions(
     for row in rows:
         payload = serialize_execution(row)
         workflow = db.get(Workflow, row.workflow_id)
-        payload["workflowName"] = workflow.name if workflow else ""
+        payload["workflowName"] = workflow.name if workflow and workflow.workspace_id == workspace_id else ""
         if q and q.lower() not in (payload["workflowName"] + payload["status"] + payload["id"]).lower():
             continue
         result.append(payload)
@@ -63,8 +63,8 @@ def get_execution(workspace_id: UUID, execution_id: UUID, user: User = Depends(g
     execution = db.get(WorkflowExecution, execution_id)
     if execution is None or execution.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Execution not found")
-    nodes = db.query(ExecutionNodeRun).filter(ExecutionNodeRun.execution_id == execution.id).all()
-    logs = db.query(ExecutionLog).filter(ExecutionLog.execution_id == execution.id).order_by(ExecutionLog.created_at.asc()).all()
+    nodes = db.query(ExecutionNodeRun).filter(ExecutionNodeRun.execution_id == execution.id, ExecutionNodeRun.workspace_id == workspace_id).all()
+    logs = db.query(ExecutionLog).filter(ExecutionLog.execution_id == execution.id, ExecutionLog.workspace_id == workspace_id).order_by(ExecutionLog.created_at.asc()).all()
     payload = serialize_execution(execution)
     payload["nodes"] = [
         {
@@ -169,7 +169,7 @@ def decide(workspace_id: UUID, approval_id: UUID, decision: str, user: User = De
     db.commit()
     if approval.execution_id:
         execution = db.get(WorkflowExecution, approval.execution_id)
-        if execution and execution.status == "waiting":
+        if execution and execution.workspace_id == workspace_id and execution.status == "waiting":
             execution.status = "queued"
             db.commit()
             queued = enqueue({"type": "workflow", "execution_id": str(execution.id)})

@@ -31,6 +31,16 @@ class User(Base, TimestampMixin):
     email_verified: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class Profile(Base, TimestampMixin):
+    """Client-facing projection of a user. PostgreSQL keeps it in sync with users."""
+
+    __tablename__ = "profiles"
+
+    id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str] = mapped_column(String(200))
+
+
 class Workspace(Base, TimestampMixin):
     __tablename__ = "workspaces"
 

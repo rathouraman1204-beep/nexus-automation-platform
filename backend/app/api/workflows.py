@@ -39,9 +39,16 @@ class RunBody(BaseModel):
     test: bool = False
 
 
+def _version(db: Session, workflow: Workflow, version_id: UUID | None) -> WorkflowVersion | None:
+    version = db.get(WorkflowVersion, version_id) if version_id else None
+    if version is None or version.workspace_id != workflow.workspace_id or version.workflow_id != workflow.id:
+        return None
+    return version
+
+
 def serialize_workflow(db: Session, workflow: Workflow) -> dict:
-    draft = db.get(WorkflowVersion, workflow.draft_version_id) if workflow.draft_version_id else None
-    published = db.get(WorkflowVersion, workflow.published_version_id) if workflow.published_version_id else None
+    draft = _version(db, workflow, workflow.draft_version_id)
+    published = _version(db, workflow, workflow.published_version_id)
     return {
         "id": str(workflow.id),
         "name": workflow.name,
@@ -113,7 +120,7 @@ def publish(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_curr
     workflow = db.get(Workflow, workflow_id)
     if workflow is None or workflow.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Workflow not found")
-    draft = db.get(WorkflowVersion, workflow.draft_version_id)
+    draft = _version(db, workflow, workflow.draft_version_id)
     if draft is None:
         raise HTTPException(status_code=400, detail="No draft to publish")
     validate_workflow(draft.definition)
@@ -137,7 +144,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
     has_event = any(node.get("type") == "trigger.event" for node in nodes)
     schedule_nodes = [node for node in nodes if node.get("type") == "trigger.schedule"]
     poll_nodes = [node for node in nodes if node.get("type") == "trigger.poll"]
-    existing_hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow.id).one_or_none()
+    existing_hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow.id, WebhookRegistration.workspace_id == workflow.workspace_id).one_or_none()
     if has_webhook and existing_hook is None:
         secret = secrets.token_urlsafe(24)
         db.add(
@@ -159,7 +166,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
     elif not has_webhook and existing_hook:
         existing_hook.is_active = False
 
-    db.query(ScheduledJob).filter(ScheduledJob.workflow_id == workflow.id).delete()
+    db.query(ScheduledJob).filter(ScheduledJob.workflow_id == workflow.id, ScheduledJob.workspace_id == workflow.workspace_id).delete()
     for node in schedule_nodes:
         cron = (node.get("parameters") or {}).get("cron") or "0 * * * *"
         if not croniter.is_valid(cron):
@@ -176,7 +183,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
             )
         )
 
-    db.query(PollJob).filter(PollJob.workflow_id == workflow.id).delete()
+    db.query(PollJob).filter(PollJob.workflow_id == workflow.id, PollJob.workspace_id == workflow.workspace_id).delete()
     for node in poll_nodes:
         params = node.get("parameters") or {}
         url = params.get("url")
@@ -205,7 +212,7 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
             )
         )
 
-    existing_event = db.query(EventRegistration).filter(EventRegistration.workflow_id == workflow.id).one_or_none()
+    existing_event = db.query(EventRegistration).filter(EventRegistration.workflow_id == workflow.id, EventRegistration.workspace_id == workflow.workspace_id).one_or_none()
     if has_event and existing_event is None:
         db.add(
             EventRegistration(
@@ -224,6 +231,9 @@ def _sync_triggers(db: Session, workflow: Workflow, definition: dict) -> None:
 @router.get("/workspaces/{workspace_id}/workflows/{workflow_id}/triggers")
 def trigger_info(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_membership(workspace_id, user, db)
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
     from app.config import get_settings
 
     public = get_settings().nexus_public_url.rstrip("/")
@@ -280,7 +290,7 @@ def run(workspace_id: UUID, workflow_id: UUID, body: RunBody, user: User = Depen
     if workflow is None or workflow.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Workflow not found")
     version_id = workflow.draft_version_id if body.test or workflow.published_version_id is None else workflow.published_version_id
-    if version_id is None:
+    if _version(db, workflow, version_id) is None:
         raise HTTPException(status_code=400, detail="Workflow has no version")
     execution = WorkflowExecution(
         workspace_id=workspace_id,
@@ -303,7 +313,9 @@ def export_workflow(workspace_id: UUID, workflow_id: UUID, user: User = Depends(
     workflow = db.get(Workflow, workflow_id)
     if workflow is None or workflow.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Workflow not found")
-    draft = db.get(WorkflowVersion, workflow.draft_version_id)
+    draft = _version(db, workflow, workflow.draft_version_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Workflow version not found")
     return draft.definition
 
 
@@ -347,6 +359,9 @@ def generate(workspace_id: UUID, body: GenerateBody, user: User = Depends(get_cu
 @router.get("/workspaces/{workspace_id}/workflows/{workflow_id}/webhook")
 def webhook_info(workspace_id: UUID, workflow_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_membership(workspace_id, user, db)
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Workflow not found")
     hook = db.query(WebhookRegistration).filter(WebhookRegistration.workflow_id == workflow_id, WebhookRegistration.workspace_id == workspace_id).one_or_none()
     if hook is None:
         return {"registered": False}

@@ -54,7 +54,7 @@ class TeamBody(BaseModel):
 
 
 def serialize_agent(db: Session, agent: Agent) -> dict:
-    tools = db.query(AgentTool).filter(AgentTool.agent_id == agent.id).all()
+    tools = db.query(AgentTool).filter(AgentTool.agent_id == agent.id, AgentTool.workspace_id == agent.workspace_id).all()
     return {
         "id": str(agent.id),
         "name": agent.name,
@@ -112,8 +112,8 @@ def get_agent(workspace_id: UUID, agent_id: UUID, user: User = Depends(get_curre
     if agent is None or agent.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Agent not found")
     payload = serialize_agent(db, agent)
-    conversations = db.query(AgentConversation).filter(AgentConversation.agent_id == agent.id).order_by(AgentConversation.updated_at.desc()).all()
-    executions = db.query(AgentExecution).filter(AgentExecution.agent_id == agent.id).order_by(AgentExecution.created_at.desc()).limit(20).all()
+    conversations = db.query(AgentConversation).filter(AgentConversation.agent_id == agent.id, AgentConversation.workspace_id == workspace_id).order_by(AgentConversation.updated_at.desc()).all()
+    executions = db.query(AgentExecution).filter(AgentExecution.agent_id == agent.id, AgentExecution.workspace_id == workspace_id).order_by(AgentExecution.created_at.desc()).limit(20).all()
     payload["conversations"] = [{"id": str(item.id), "title": item.title, "updatedAt": item.updated_at.isoformat()} for item in conversations]
     payload["executions"] = [
         {"id": str(item.id), "status": item.status, "createdAt": item.created_at.isoformat(), "tokenUsage": item.token_usage, "error": item.error}
@@ -135,7 +135,7 @@ def patch_agent(workspace_id: UUID, agent_id: UUID, body: AgentPatch, user: User
     if body.max_iterations is not None:
         agent.max_iterations = body.max_iterations
     if body.tools is not None:
-        db.query(AgentTool).filter(AgentTool.agent_id == agent.id).delete()
+        db.query(AgentTool).filter(AgentTool.agent_id == agent.id, AgentTool.workspace_id == workspace_id).delete()
         for tool in body.tools:
             db.add(AgentTool(workspace_id=workspace_id, agent_id=agent.id, tool_key=tool, requires_approval=tool == "send_message"))
     db.commit()
@@ -154,6 +154,10 @@ def chat(workspace_id: UUID, agent_id: UUID, body: ChatBody, user: User = Depend
         db.add(conversation)
         db.flush()
         conversation_id = conversation.id
+    else:
+        conversation = db.get(AgentConversation, conversation_id)
+        if conversation is None or conversation.workspace_id != workspace_id or conversation.agent_id != agent.id:
+            raise HTTPException(status_code=404, detail="Conversation not found")
     execution = run_agent(db, agent=agent, message=body.message, conversation_id=conversation_id)
     return {
         "conversationId": str(conversation_id),
@@ -168,6 +172,9 @@ def chat(workspace_id: UUID, agent_id: UUID, body: ChatBody, user: User = Depend
 @router.get("/workspaces/{workspace_id}/agents/{agent_id}/conversations/{conversation_id}")
 def conversation(workspace_id: UUID, agent_id: UUID, conversation_id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_membership(workspace_id, user, db)
+    found = db.get(AgentConversation, conversation_id)
+    if found is None or found.workspace_id != workspace_id or found.agent_id != agent_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
     rows = (
         db.query(AgentMessage)
         .filter(AgentMessage.conversation_id == conversation_id, AgentMessage.workspace_id == workspace_id)
@@ -201,6 +208,13 @@ def create_team(workspace_id: UUID, body: TeamBody, user: User = Depends(get_cur
     missing = [role for role in TEAM_ROLES if role not in body.members]
     if missing:
         raise HTTPException(status_code=400, detail=f"Team is missing roles: {', '.join(missing)}")
+    for member_id in body.members.values():
+        try:
+            member = db.get(Agent, UUID(str(member_id)))
+        except ValueError:
+            member = None
+        if member is None or member.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Team member agent not found")
     team = AgentTeam(
         workspace_id=workspace_id,
         name=body.name,

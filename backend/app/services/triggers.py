@@ -76,7 +76,7 @@ def poll_once(db: Session, job: PollJob) -> dict[str, Any]:
     started = []
     if fresh:
         workflow = db.get(Workflow, job.workflow_id)
-        if workflow and workflow.published_version_id:
+        if workflow and workflow.workspace_id == job.workspace_id and workflow.published_version_id:
             execution = WorkflowExecution(
                 workspace_id=job.workspace_id,
                 workflow_id=workflow.id,
@@ -188,7 +188,7 @@ def accept_event(
         return _mark_duplicate(existing)
 
     record = stored
-    if workflow is None or workflow.published_version_id is None:
+    if workflow is None or workflow.workspace_id != registration.workspace_id or workflow.published_version_id is None:
         record.status = "rejected"
         return record
     execution = WorkflowExecution(
