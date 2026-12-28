@@ -61,9 +61,78 @@ def test_render_blueprint_keeps_secrets_out_of_git():
     blueprint = (Path(__file__).resolve().parents[2] / "render.yaml").read_text()
     assert "databases:" not in blueprint
     for key in ("DATABASE_URL", "NEXUS_ENCRYPTION_KEY", "NEXUS_CORS_ORIGINS"):
-        assert f"- key: {key}\n        sync: false" in blueprint
-        assert f"envVarKey: {key}" in blueprint
+        assert f"- key: {key}" not in blueprint
+        assert f"envVarKey: {key}" not in blueprint
+    assert blueprint.count("- fromGroup: nexus-secrets") == 2
+    assert blueprint.count("- fromGroup: nexus-shared") == 2
+    assert "name: nexus-secrets" not in blueprint
+    assert blueprint.count("preDeployCommand: python -m app.deploy verify") == 2
+    assert "app.deploy migrate" not in blueprint and "alembic" not in blueprint
     assert "healthCheckPath: /api/ready" in blueprint
+
+
+def test_deploy_verification_requires_production():
+    assert deploy.config_errors() == ["NEXUS_ENV must be production for hosted deployment"]
+
+
+def test_failed_migration_rolls_back_and_can_be_retried(rls_engine, monkeypatch, tmp_path):
+    monkeypatch.setattr(db_module, "engine", rls_engine)
+    monkeypatch.setenv("DATABASE_URL", rls_engine.url.render_as_string(hide_password=False))
+    get_settings.cache_clear()
+    try:
+        with rls_engine.begin() as connection:
+            connection.execute(text("DROP SCHEMA public CASCADE"))
+            connection.execute(text("DROP SCHEMA nexus_private CASCADE"))
+            connection.execute(text("CREATE SCHEMA public"))
+            connection.execute(text("GRANT USAGE ON SCHEMA public TO authenticated, anon"))
+        assert deploy.preflight_errors(rls_engine) == []
+        assert "not found" in deploy.migrate(tmp_path / "missing.sql")[0]
+
+        broken = tmp_path / "broken.sql"
+        broken.write_text(MIGRATION.read_text() + "\nSELECT 1 / 0;\n")
+        assert deploy.main(["migrate", "--supabase-sql", str(broken)]) == 1
+        incomplete = tmp_path / "incomplete.sql"
+        incomplete.write_text("SELECT 1;")
+        assert "The Supabase migration has not been applied" in deploy.migrate(incomplete)
+        assert deploy.database_errors(rls_engine) == ["Alembic migrations have not been applied"]
+
+        assert deploy.migrate(MIGRATION) == []
+        with rls_engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO auth.users (id, email, email_confirmed_at) VALUES (gen_random_uuid(), 'keep@example.com', now())"
+            ))
+        assert deploy.migrate(MIGRATION) == []
+        with rls_engine.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM public.users WHERE email = 'keep@example.com'")).scalar() == 1
+            assert connection.execute(text("SELECT count(*) FROM public.workspaces")).scalar() == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_existing_credentials_must_decrypt_with_configured_key(rls_engine, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from app.models import Credential
+    from app.security import encrypt_payload
+
+    assert deploy.encryption_key_errors(rls_engine) == []
+    with Session(rls_engine) as db:
+        user_id = db.execute(text(
+            "INSERT INTO auth.users (id, email, email_confirmed_at) VALUES (gen_random_uuid(), 'owner@example.com', now()) RETURNING id"
+        )).scalar()
+        workspace_id = db.execute(text("SELECT workspace_id FROM public.workspace_memberships")).scalar()
+        db.add(Credential(
+            workspace_id=workspace_id, name="stored", integration_key="http", auth_type="api_key",
+            encrypted_payload=encrypt_payload({"api_key": "value"}), created_by=user_id,
+        ))
+        db.commit()
+    assert deploy.runtime_errors(rls_engine) == []
+    monkeypatch.setenv("NEXUS_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    try:
+        assert deploy.runtime_errors(rls_engine) == ["NEXUS_ENCRYPTION_KEY cannot decrypt existing stored credentials"]
+    finally:
+        get_settings.cache_clear()
 
 
 def test_migration_procedure_is_repeatable_and_verified(rls_engine, monkeypatch):
@@ -106,7 +175,10 @@ def test_readiness_reports_dependency_failures(client, monkeypatch):
     from app.api import system
 
     monkeypatch.setattr(system, "redis_ok", lambda: True)
-    assert client.get("/api/ready").status_code == 200
+    monkeypatch.setattr(system, "worker_status", lambda: {"state": "offline", "queuedJobs": 3})
+    ready = client.get("/api/ready")
+    assert ready.status_code == 200
+    assert ready.json()["worker"] == {"state": "offline", "queuedJobs": 3}
     monkeypatch.setattr(system, "redis_ok", lambda: False)
     assert client.get("/api/ready").status_code == 503
 
@@ -133,7 +205,7 @@ def test_worker_consumes_queued_execution_and_stops_cleanly(auth_client, monkeyp
             status = detail["status"]
         assert status == "succeeded"
         assert detail["logs"]
-        assert queue.worker_alive()
+        assert queue.worker_status()["state"] in {"polling", "busy"}
         assert not queue.acquire_worker_lock("second-worker")
     finally:
         stop.set()
@@ -142,6 +214,17 @@ def test_worker_consumes_queued_execution_and_stops_cleanly(auth_client, monkeyp
         get_settings.cache_clear()
     assert not thread.is_alive()
     assert redis.get(queue.WORKER_LOCK_KEY) is None
+    assert queue.worker_status()["state"] == "offline"
+
+
+def test_stalled_worker_loop_stops_reporting(monkeypatch):
+    beats = []
+    monkeypatch.setattr(worker, "record_worker_heartbeat", beats.append)
+    progress = worker._Progress()
+    progress.beat()
+    progress.at -= 120
+    progress.beat()
+    assert beats == ["polling"]
 
 
 def test_stranded_executions_are_requeued(auth_client):

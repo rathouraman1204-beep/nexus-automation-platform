@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.nodes.registry import catalog
 from app.engine.sandbox import isolation_capabilities
-from app.queue import redis_ok, worker_alive
+from app.queue import redis_ok, worker_status
 
 router = APIRouter(tags=["system"])
 
@@ -45,7 +45,8 @@ def ready(response: Response, db: Session = Depends(get_db)):
     healthy = db_ok and queue_ok
     if not healthy:
         response.status_code = 503
-    return {"status": "ok" if healthy else "unavailable", "database": db_ok, "redis": queue_ok, "worker": worker_alive()}
+    # Readiness covers only the API's own dependencies. Worker state is informational.
+    return {"status": "ok" if healthy else "unavailable", "database": db_ok, "redis": queue_ok, "worker": worker_status()}
 
 
 @router.get("/nodes")

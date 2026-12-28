@@ -46,12 +46,12 @@ async def lifespan(_: FastAPI):
     if auth_errors:
         raise RuntimeError("Invalid authentication configuration: " + "; ".join(auth_errors))
     if settings.is_production:
-        from app.deploy import database_errors
+        from app.deploy import runtime_errors
 
         production_errors = settings.production_config_errors()
         if production_errors:
             raise RuntimeError("Invalid production configuration: " + "; ".join(production_errors))
-        schema_errors = database_errors(db_module.engine)
+        schema_errors = runtime_errors(db_module.engine)
         if schema_errors:
             raise RuntimeError("Database is not ready: " + "; ".join(schema_errors))
     else:

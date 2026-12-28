@@ -1,6 +1,8 @@
 # Render Blueprint for the NEXUS API, workflow worker, and Redis-compatible queue.
 # Application data stays in the existing Supabase PostgreSQL database.
 # See DEPLOYMENT.md before applying this file.
+# Create an environment group named nexus-secrets in the Render Dashboard first,
+# containing DATABASE_URL, NEXUS_ENCRYPTION_KEY, and NEXUS_CORS_ORIGINS.
 
 envVarGroups:
   - name: nexus-shared
@@ -51,12 +53,7 @@ services:
     maxShutdownDelaySeconds: 30
     envVars:
       - fromGroup: nexus-shared
-      - key: DATABASE_URL
-        sync: false
-      - key: NEXUS_ENCRYPTION_KEY
-        sync: false
-      - key: NEXUS_CORS_ORIGINS
-        sync: false
+      - fromGroup: nexus-secrets
       - key: NEXUS_PUBLIC_URL
         fromService:
           type: web
@@ -87,21 +84,7 @@ services:
     maxShutdownDelaySeconds: 120
     envVars:
       - fromGroup: nexus-shared
-      - key: DATABASE_URL
-        fromService:
-          type: web
-          name: nexus-api
-          envVarKey: DATABASE_URL
-      - key: NEXUS_ENCRYPTION_KEY
-        fromService:
-          type: web
-          name: nexus-api
-          envVarKey: NEXUS_ENCRYPTION_KEY
-      - key: NEXUS_CORS_ORIGINS
-        fromService:
-          type: web
-          name: nexus-api
-          envVarKey: NEXUS_CORS_ORIGINS
+      - fromGroup: nexus-secrets
       - key: NEXUS_PUBLIC_URL
         fromService:
           type: web

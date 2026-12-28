@@ -77,18 +77,28 @@ def release_worker_lock(owner: str) -> None:
         pass
 
 
-def record_worker_heartbeat(ttl: int = 60) -> None:
+def record_worker_heartbeat(state: str = "polling", ttl: int = 60) -> None:
     try:
-        _client().set(WORKER_HEARTBEAT_KEY, "1", ex=ttl)
+        _client().set(WORKER_HEARTBEAT_KEY, state, ex=ttl)
     except Exception:
         pass
 
 
-def worker_alive() -> bool:
+def clear_worker_heartbeat(owner: str) -> None:
+    script = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[2]) end return 0"
     try:
-        return bool(_client().exists(WORKER_HEARTBEAT_KEY))
+        _client().eval(script, 2, WORKER_LOCK_KEY, WORKER_HEARTBEAT_KEY, owner)
     except Exception:
-        return False
+        pass
+
+
+def worker_status() -> dict[str, Any]:
+    try:
+        client = _client()
+        state = client.get(WORKER_HEARTBEAT_KEY)
+        return {"state": state or "offline", "queuedJobs": int(client.llen(QUEUE_KEY))}
+    except Exception:
+        return {"state": "unknown", "queuedJobs": None}
 
 
 def queue_depth() -> int:

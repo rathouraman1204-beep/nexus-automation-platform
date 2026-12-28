@@ -113,7 +113,7 @@ The RLS role switch uses `set_config(..., true)` inside each transaction and is 
 
 ### Migration procedure
 
-Run these steps once from a trusted machine before creating the Render services. They only move the schema forward.
+Run these steps from a trusted machine before creating the Render services. They only move the schema forward. Render never runs them.
 
 1. Take or confirm a Supabase backup.
 2. Install backend dependencies and set the connection string without writing it to a file:
@@ -125,23 +125,25 @@ Run these steps once from a trusted machine before creating the Render services.
    read -rs DATABASE_URL && export DATABASE_URL
    ```
 
-3. Check for conflicting tables and the `CREATEROLE` privilege:
+3. Check for conflicting tables, an unknown Alembic revision, a conflicting `auth.users` trigger, missing Supabase roles, and the `CREATEROLE` privilege:
 
    ```bash
    python -m app.deploy preflight
    ```
 
-4. Apply the Alembic migrations, then the Supabase SQL migration on the same database, then verify:
+4. Apply the Alembic migrations and the Supabase SQL migration together:
 
    ```bash
    python -m app.deploy migrate --supabase-sql ../supabase/migrations/20261227181000_nexus_schema_rls.sql
    ```
 
-   This runs `alembic upgrade head`, applies the Supabase SQL in one transaction, and checks the revision, required tables, the `nexus_rls` role, grants, policies, browser-role restrictions, the `auth.users` triggers, and a live role switch.
+   This runs `alembic upgrade head` and the Supabase SQL in a single transaction. Before committing, it checks the revision, required tables, the `nexus_rls` role, grants, policies, browser-role restrictions, the `auth.users` triggers, and a live role switch. Any error rolls back the whole migration, so a failed run leaves the database unchanged and the same command can be rerun after fixing the cause. A successful run can also be repeated safely. Concurrent runs wait for each other.
+
+   The upgrade path creates tables and columns and backfills missing `profiles` rows. The only `DROP` statements recreate NEXUS triggers and policies. Existing rows are kept. The migration also removes the default `anon` and `authenticated` grants for future tables created in `public` by the migration user.
 
 5. Clear the variable with `unset DATABASE_URL`.
 
-Never run `alembic downgrade`, `supabase db reset`, or drop statements against the live database. In production the API and worker do not create or alter tables at startup. They verify the schema and refuse to start if it is not ready.
+Never run `alembic downgrade`, `supabase db reset`, or drop statements against the live database. In production the API and worker do not create or alter tables at startup. They verify the schema and refuse to start if it is not ready. The API's only startup write inserts missing rows into the `integrations` catalog.
 
 ### Environment variables
 
@@ -160,7 +162,7 @@ Shared by both services through the `nexus-shared` group:
 | `NEXUS_LOG_LEVEL` | `INFO` |
 | `NEXUS_CODE_RUNTIME` | `disabled` |
 
-Entered in the Render dashboard when the Blueprint is created. The worker references the API's values, so both services share them:
+Stored in a `nexus-secrets` environment group that you create in the Render dashboard before applying the Blueprint. Both services link this group, so they read the same values:
 
 | Variable | Value |
 | --- | --- |
@@ -172,35 +174,37 @@ Wired automatically:
 
 | Variable | Source |
 | --- | --- |
-| `REDIS_URL` | Internal connection string of `nexus-redis` |
-| `NEXUS_PUBLIC_URL` | The API's `onrender.com` URL |
+| `REDIS_URL` | Private-network connection string of `nexus-redis` (`redis://red-...:6379`) |
+| `NEXUS_PUBLIC_URL` | The API's `RENDER_EXTERNAL_URL` (`https://<api>.onrender.com`) |
 
-Generate the Fernet key locally and store it in a password manager:
+If this database already holds encrypted credentials, reuse the Fernet key that encrypted them. Otherwise generate a new key locally. Store it in a password manager:
 
 ```bash
 python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
 ```
 
-Losing or changing `NEXUS_ENCRYPTION_KEY` makes stored credentials unreadable. Never put `DATABASE_URL`, `REDIS_URL`, `NEXUS_SECRET_KEY`, or `NEXUS_ENCRYPTION_KEY` in Git or in Vercel frontend variables.
+Losing or changing `NEXUS_ENCRYPTION_KEY` makes stored credentials unreadable. Both services refuse to start if the configured key cannot decrypt an existing stored credential or webhook secret. Never put `DATABASE_URL`, `REDIS_URL`, `NEXUS_SECRET_KEY`, or `NEXUS_ENCRYPTION_KEY` in Git or in Vercel frontend variables.
 
 ### Render deployment steps
 
 1. Complete the migration procedure above.
-2. Generate and save the Fernet key.
-3. In the Render dashboard choose **New > Blueprint**, select this repository, and pick the branch that contains `render.yaml`.
-4. Review the three resources and their plans.
-5. Enter `DATABASE_URL`, `NEXUS_ENCRYPTION_KEY`, and `NEXUS_CORS_ORIGINS` when prompted.
+2. Prepare and save the Fernet key.
+3. In the Render dashboard open **Environment Groups > New Environment Group**. Name it exactly `nexus-secrets` and add `DATABASE_URL`, `NEXUS_ENCRYPTION_KEY`, and `NEXUS_CORS_ORIGINS`. Leave the group outside any project environment.
+4. Choose **New > Blueprint**, select this repository, and pick the branch that contains `render.yaml`.
+5. Review the three resources and their plans.
 6. Apply the Blueprint. Each service runs `python -m app.deploy verify` before starting.
-7. Confirm `nexus-worker` shows the same `DATABASE_URL` and `NEXUS_ENCRYPTION_KEY` as `nexus-api`.
-8. Open `https://<api>.onrender.com/api/ready` and confirm `database`, `redis`, and `worker` are `true`.
-9. Auto-deploy is off. Deploy later changes manually from the dashboard.
+7. Confirm both `nexus-api` and `nexus-worker` list `nexus-shared` and `nexus-secrets` under linked environment groups. Do not define those variables on an individual service, because a service-level value overrides the group.
+8. Open `https://<api>.onrender.com/api/ready`. A 200 response with `database` and `redis` set to `true` confirms API readiness only.
+9. Confirm worker availability separately: the `nexus-worker` logs show `worker started`, and `/api/ready` reports `worker.state` as `polling` or `busy`.
+10. Auto-deploy is off. Deploy later changes manually from the dashboard. Turn off **Auto Sync** on the Blueprint if you also want Blueprint file changes to wait for a manual sync.
 
-If you rotate a shared secret, update it on `nexus-api` and resync the Blueprint so the worker picks it up. If you add a custom API domain, replace `NEXUS_PUBLIC_URL` on both services with that origin.
+If you change a value in `nexus-secrets`, redeploy both services. If you add a custom API domain, set `NEXUS_PUBLIC_URL` to that origin in `render.yaml` for both services and sync the Blueprint.
 
 ### Runtime behavior
 
-- **Health:** Render checks `/api/ready`, which returns 503 when PostgreSQL or Redis is unreachable. `/api/health` reports status, auth mode, and sandbox capabilities.
-- **Startup order:** Migrations run first. Both services verify configuration and schema before serving. The worker also waits up to five minutes for PostgreSQL and Redis.
+- **API readiness:** Render checks `/api/ready`, which returns 503 when PostgreSQL or Redis is unreachable. The worker's state does not change this status code. `/api/health` reports status, auth mode, and sandbox capabilities.
+- **Worker availability:** Render has no health check for background workers. `/api/ready` includes an informational `worker` object. `worker.state` is `polling` while the worker waits for jobs, `busy` while it processes one, `offline` when no recent heartbeat exists, and `unknown` when Redis cannot be read. `worker.queuedJobs` is the number of jobs waiting in Redis. A completed execution is the end-to-end proof that the worker consumes jobs.
+- **Startup order:** Run migrations manually before deploying. Both services verify production configuration, schema, and the encryption key before serving. The worker also waits up to five minutes for PostgreSQL and Redis.
 - **Shutdown:** The API drains requests for up to 25 seconds. On `SIGTERM` the worker finishes its current job and exits, with up to 120 seconds allowed.
 - **Recovery:** On startup the worker requeues `queued` and `running` executions. It also requeues executions that stayed `queued` while the Redis queue was empty. A Redis lock allows one active worker, so an overlapping deploy waits for the previous worker to stop.
 - **Queue outage:** In production, an execution that cannot be enqueued stays `queued` until the worker recovers it.
@@ -215,19 +219,31 @@ Render services cannot run a nested rootless Docker or Podman runtime. The Bluep
 
 1. Copy the API URL from the Render dashboard.
 2. In Vercel, set `VITE_API_BASE_URL` for **Preview** to that URL without a trailing slash.
-3. Set `NEXUS_CORS_ORIGINS` on Render to the exact preview origin, including `https://` and no path. Each distinct preview origin must be listed.
+3. Set `NEXUS_CORS_ORIGINS` in the `nexus-secrets` group to the exact preview origin, including `https://` and no path. Each distinct preview origin must be listed. Redeploy both services after changing it.
 4. In Supabase Auth URL configuration, allow `<preview-origin>/auth/callback` and `<preview-origin>/reset-password`.
 5. Redeploy the Vercel preview so the new variable is built in.
-6. Check `curl https://<api>/api/health` and `curl https://<api>/api/ready`.
+6. Check API readiness with `curl https://<api>/api/health` and `curl https://<api>/api/ready`. Then check the worker with the steps below.
 7. Check that `curl -i https://<api>/api/auth/me` returns 401 without a token.
 
 ### Hosted verification checklist
+
+API readiness:
+
+- [ ] `/api/ready` returns 200 with `database` and `redis` set to `true`.
+- [ ] `/api/health` shows `environment` `production`, `auth.supabase` `true`, and `auth.local` `false`.
+
+Worker availability (checked separately, because `/api/ready` returns 200 even when the worker is down):
+
+- [ ] The `nexus-worker` service is live and its logs show `worker started`.
+- [ ] `/api/ready` reports `worker.state` as `polling` or `busy`, and `worker.queuedJobs` does not keep growing.
+- [ ] A workflow run leaves `queued` and reaches `succeeded`, and the worker logs show `job finished` for that execution id.
+
+Application flows:
 
 - [ ] Sign up and confirm the email address from the confirmation link.
 - [ ] Log in, reload the page, and confirm the session is restored and refreshed.
 - [ ] Confirm a personal workspace was created with the owner role.
 - [ ] Confirm the dashboard loads without the "NEXUS backend is not connected" message.
 - [ ] Create a workflow, save it, and confirm it persists after reload.
-- [ ] Run the workflow and confirm the worker moves it from `queued` to `succeeded`.
 - [ ] Confirm execution logs and node results appear.
 - [ ] With a second account, request the first account's workspace and confirm a 404.

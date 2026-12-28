@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.logging_setup import configure_logging, log_event
 from app.queue import (
     acquire_worker_lock,
+    clear_worker_heartbeat,
     dequeue,
     enqueue,
     queue_depth,
@@ -159,7 +160,7 @@ def prepare_database(stop: threading.Event, wait_seconds: int = 300) -> bool:
     if not settings.is_production:
         ensure_rls(db_module.engine)
         return True
-    from app.deploy import config_errors, database_errors
+    from app.deploy import config_errors, runtime_errors
 
     errors = config_errors()
     if errors:
@@ -167,7 +168,7 @@ def prepare_database(stop: threading.Event, wait_seconds: int = 300) -> bool:
     deadline = time.monotonic() + wait_seconds
     while not stop.is_set():
         try:
-            errors = database_errors(db_module.engine)
+            errors = runtime_errors(db_module.engine)
             if not redis_ok():
                 errors.append("Redis is unreachable")
         except Exception as exc:
@@ -181,14 +182,32 @@ def prepare_database(stop: threading.Event, wait_seconds: int = 300) -> bool:
     return False
 
 
-def _heartbeat(owner: str, done: threading.Event, stop: threading.Event) -> None:
+class _Progress:
+    def __init__(self) -> None:
+        self.state = "polling"
+        self.at = time.monotonic()
+
+    def mark(self, state: str) -> None:
+        changed = state != self.state
+        self.state = state
+        self.at = time.monotonic()
+        if changed:
+            record_worker_heartbeat(state)
+
+    def beat(self) -> None:
+        # Keep reporting a running job, but let an idle loop that stopped polling expire.
+        if self.state == "busy" or time.monotonic() - self.at < 60:
+            record_worker_heartbeat(self.state)
+
+
+def _heartbeat(owner: str, done: threading.Event, stop: threading.Event, progress: _Progress) -> None:
     while not done.wait(15):
         try:
             if not refresh_worker_lock(owner):
                 log_event(logger, "worker lock lost", logging.ERROR)
                 stop.set()
                 return
-            record_worker_heartbeat()
+            progress.beat()
         except Exception as exc:
             log_event(logger, "worker heartbeat failed", logging.WARNING, error=type(exc).__name__)
 
@@ -210,25 +229,31 @@ def run(stop: threading.Event) -> None:
         return
 
     done = threading.Event()
+    progress = _Progress()
     record_worker_heartbeat()
-    threading.Thread(target=_heartbeat, args=(owner, done, stop), daemon=True).start()
+    heartbeat = threading.Thread(target=_heartbeat, args=(owner, done, stop, progress), daemon=True)
+    heartbeat.start()
     try:
+        progress.mark("busy")
         recovered = recover_unfinished_executions()
         log_event(logger, "worker started", recovered=recovered)
         last_tick = 0.0
         while not stop.is_set():
             try:
+                progress.mark("polling")
                 job = dequeue(timeout=2)
                 if job:
                     if stop.is_set():
                         enqueue(job)
                         break
                     started = time.monotonic()
+                    progress.mark("busy")
                     process_job(job)
                     log_event(logger, "job finished", execution_id=job.get("execution_id"), duration_ms=round((time.monotonic() - started) * 1000))
                 elif not redis_ok():
                     stop.wait(2)
                 if time.time() - last_tick > 15 and not stop.is_set():
+                    progress.mark("busy")
                     tick_schedules()
                     tick_polls()
                     stranded = requeue_stranded_executions()
@@ -240,6 +265,8 @@ def run(stop: threading.Event) -> None:
                 stop.wait(2)
     finally:
         done.set()
+        heartbeat.join(5)
+        clear_worker_heartbeat(owner)
         release_worker_lock(owner)
         log_event(logger, "worker stopped")
 
