@@ -29,6 +29,7 @@ Copy `.env.example` to `.env` and set:
 - `DATABASE_URL=postgresql+psycopg://nexus:replace-me@localhost:5432/nexus`
 - `REDIS_URL=redis://localhost:6379/0`
 - `NEXUS_SECRET_KEY` and `NEXUS_ENCRYPTION_KEY`
+- `NEXUS_ALLOW_LOCAL_AUTH=true` for local email/password auth, or the Supabase settings. The API refuses to start without one of them.
 
 ## Backend
 

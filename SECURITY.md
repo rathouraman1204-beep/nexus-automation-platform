@@ -5,7 +5,7 @@ Security is a release requirement. This document describes the controls implemen
 ## Authentication
 
 - Passwords are hashed with Argon2id. Plaintext passwords are never stored or logged.
-- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`. Local auth is available only in development and test, and is off by default when Supabase is configured.
+- Local sessions use signed JWT access tokens with expiry. The signing key comes from `NEXUS_SECRET_KEY`. Local auth is off unless `NEXUS_ALLOW_LOCAL_AUTH=true` is set in a `development`, `local`, or `test` environment.
 - Production requires Supabase. Missing or invalid auth configuration stops startup and rejects requests.
 - Supabase access tokens are accepted after verifying the JWKS signature, issuer, audience, expiry, subject, and role.
 - Authorization uses the verified subject and workspace membership. User-editable metadata is never used for authorization; it only seeds the initial display name.

@@ -70,8 +70,8 @@ FastAPI verifies Supabase JWTs with the project JWKS and checks issuer, audience
 
 ## Compatibility path
 
-- Development and test installs without Supabase keep `/api/auth/register` and `/api/auth/login`.
-- When Supabase is configured in development, local auth is off unless `NEXUS_ALLOW_LOCAL_AUTH=true`.
+- Local auth is opt-in. Development, test, and self-hosted installs that use `/api/auth/register` and `/api/auth/login` must set `NEXUS_ALLOW_LOCAL_AUTH=true` with `NEXUS_ENV` set to `development`, `local`, or `test`.
+- If neither Supabase nor that opt-in is configured, the API refuses to start and rejects auth requests.
 - Production accepts only Supabase sessions.
 - Existing local accounts are not linked automatically by email. To migrate one, verify ownership out of band and set `users.supabase_user_id` to the Supabase user id as a database administrator.
 

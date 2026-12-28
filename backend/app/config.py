@@ -75,9 +75,7 @@ class Settings(BaseSettings):
     def local_auth_enabled(self) -> bool:
         if self.is_production or self.nexus_env.strip().lower() not in LOCAL_AUTH_ENVIRONMENTS:
             return False
-        if self.nexus_allow_local_auth is not None:
-            return self.nexus_allow_local_auth
-        return not self.supabase_enabled
+        return self.nexus_allow_local_auth is True
 
     def auth_config_errors(self) -> list[str]:
         errors: list[str] = []
@@ -98,7 +96,7 @@ class Settings(BaseSettings):
             if key or issuer or jwks:
                 errors.append("SUPABASE_URL is required when other Supabase settings are present")
             if not self.local_auth_enabled and not self.is_production:
-                errors.append("No authentication method is enabled")
+                errors.append("No authentication method is enabled. Configure SUPABASE_URL or set NEXUS_ALLOW_LOCAL_AUTH=true")
             return errors
 
         parsed = urlparse(url)

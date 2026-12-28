@@ -61,6 +61,8 @@ python3 -c "from cryptography.fernet import Fernet; print('NEXUS_ENCRYPTION_KEY=
 
 The Fernet command requires the backend virtualenv from step 4. You can also generate the encryption key after installing backend dependencies.
 
+`.env.example` sets `NEXUS_ALLOW_LOCAL_AUTH=true` for local development. Local auth is opt-in, and the API refuses to start when neither this setting nor Supabase is configured.
+
 3. Start PostgreSQL and Redis, then create a database:
 
 ```bash

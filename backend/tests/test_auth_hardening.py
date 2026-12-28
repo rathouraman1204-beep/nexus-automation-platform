@@ -230,7 +230,7 @@ def test_production_auth_configuration_fails_closed():
         assert settings.auth_config_errors(), values
         assert settings.local_auth_enabled is False, values
 
-    assert _settings(nexus_env="development", supabase_url="", supabase_publishable_key="").local_auth_enabled is True
+    assert _settings(nexus_env="development", supabase_url="", supabase_publishable_key="", nexus_allow_local_auth=True).local_auth_enabled is True
     assert _settings(nexus_env="development").local_auth_enabled is False
     assert _settings(nexus_env="development", supabase_url="", supabase_publishable_key="", nexus_allow_local_auth=False).auth_config_errors()
 
@@ -256,5 +256,38 @@ def test_production_disables_local_auth_at_runtime(auth_client, monkeypatch):
         with pytest.raises(RuntimeError, match="SUPABASE_URL is required in production"):
             with TestClient(app):
                 pass
+    finally:
+        get_settings.cache_clear()
+
+
+def test_fully_unset_auth_configuration_fails_closed(client, monkeypatch):
+    for name in (
+        "NEXUS_ENV", "NEXUS_ALLOW_LOCAL_AUTH", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY",
+        "SUPABASE_JWKS_URL", "SUPABASE_JWT_ISSUER", "SUPABASE_JWT_AUDIENCE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.nexus_allow_local_auth is None
+        assert settings.supabase_enabled is False
+        assert settings.local_auth_enabled is False
+        assert any("No authentication method is enabled" in error for error in settings.auth_config_errors())
+
+        body = {"email": "unset@example.com", "password": "correct-horse", "display_name": "Unset"}
+        assert client.post("/api/auth/register", json=body).status_code == 503
+        assert client.post("/api/auth/login", json=body).status_code == 503
+        token = create_access_token(uuid4(), "unset@example.com")
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+        assert client.get("/api/health").json()["auth"] == {"local": False, "supabase": False}
+        with pytest.raises(RuntimeError, match="No authentication method is enabled"):
+            with TestClient(app):
+                pass
+
+        monkeypatch.setenv("NEXUS_ALLOW_LOCAL_AUTH", "true")
+        get_settings.cache_clear()
+        assert get_settings().auth_config_errors() == []
+        assert client.post("/api/auth/register", json=body).status_code == 200
     finally:
         get_settings.cache_clear()

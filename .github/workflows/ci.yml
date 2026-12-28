@@ -36,6 +36,7 @@ jobs:
         working-directory: backend
     env:
       NEXUS_ENV: test
+      NEXUS_ALLOW_LOCAL_AUTH: "true"
       NEXUS_SECRET_KEY: ci-secret-key-not-for-production
       NEXUS_ENCRYPTION_KEY: x5DaQwmLviHRS36w6uWVevZSMuIt0eOnJzt7jn68m6A=
       DATABASE_URL: postgresql+psycopg://nexus:nexus@localhost:5432/nexus_test

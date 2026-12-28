@@ -52,6 +52,7 @@ def live_api(tmp_path_factory):
         {
             "PYTHONPATH": str(ROOT),
             "NEXUS_ENV": "test",
+            "NEXUS_ALLOW_LOCAL_AUTH": "true",
             "NEXUS_SECRET_KEY": "e2e-secret-key",
             "NEXUS_ENCRYPTION_KEY": "x5DaQwmLviHRS36w6uWVevZSMuIt0eOnJzt7jn68m6A=",
             "DATABASE_URL": f"sqlite+pysqlite:///{db_path}",
